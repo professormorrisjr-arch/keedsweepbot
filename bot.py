@@ -22,7 +22,7 @@ TOKEN = os.environ.get("TELEGRAM_TOKEN", "") or os.environ.get("TELEGRAM_BOT_TOK
 FREE_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "") 
 VIP_CHAT_ID = os.environ.get("VIP_CHAT_ID", "")       
 KEY_1 = os.environ.get("TWELVEDATA_API_KEY", "")
-KEY_2 = os.environ.get("TWELVEDATA_API_KEY_2", "") # The new second key
+KEY_2 = os.environ.get("TWELVEDATA_API_KEY_2", "") 
 
 print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)} KEY_1 set: {bool(KEY_1)} KEY_2 set: {bool(KEY_2)}", flush=True)
 
@@ -41,7 +41,7 @@ MIN_SL_PIPS = 3.0
 
 sent = {}
 active_trades = [] 
-key_toggle = False # Used to switch between keys
+key_toggle = False 
 
 def to_pips(diff, sym):
     return abs(diff) / PIP_SIZE[sym]
@@ -90,13 +90,10 @@ def format_free_teaser(sym, direction):
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
 
-# --- BATCH API INTEGRATION (With Key Rotation) ---
+# --- BATCH API INTEGRATION (Forced to Key 1) ---
 def get_batch_data(interval):
-    global key_toggle
-    
-    # Rotate keys to stay under daily limits
-    current_key = KEY_1 if not key_toggle else KEY_2
-    key_toggle = not key_toggle # Flip the switch for the next call
+    # Temporarily forced to KEY_1 to avoid the daily limit error on Key 2
+    current_key = KEY_1 
     
     if not current_key: 
         print("Missing API Key for this cycle", flush=True)
@@ -113,7 +110,7 @@ def get_batch_data(interval):
         j = r.json()
 
         if isinstance(j, dict) and j.get("status") == "error": 
-            print(f"API Error ({'Key 1' if not key_toggle else 'Key 2'}): {j.get('message')}", flush=True)
+            print(f"API Error (Key 1): {j.get('message')}", flush=True)
             return {}
 
         result_dict = {}
@@ -234,11 +231,10 @@ def bot_loop():
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with API Key Rotation", flush=True)
+    print("Bot loop started (Key 1 Only)", flush=True)
     
     while True:
         try:
-            # The key automatically rotates inside get_batch_data
             batch_5m = get_batch_data("5m")
             time.sleep(2) 
             batch_1m = get_batch_data("1m")
