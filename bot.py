@@ -19,14 +19,15 @@ threading.Thread(target=run_flask, daemon=True).start()
 
 # --- CONFIGURATION ---
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
-CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "") # This should now be your Channel ID or @username
-TWELVE_KEY = os.environ.get("TWELVEDATA_API_KEY", "")
+FREE_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "") 
+VIP_CHAT_ID = os.environ.get("VIP_CHAT_ID", "")       
+KEY_1 = os.environ.get("TWELVEDATA_API_KEY", "")
+KEY_2 = os.environ.get("TWELVEDATA_API_KEY_2", "") # The new second key
 
-print(f"TOKEN set: {bool(TOKEN)} CHAT_ID set: {bool(CHAT_ID)} TWELVE_KEY set: {bool(TWELVE_KEY)}", flush=True)
+print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)} KEY_1 set: {bool(KEY_1)} KEY_2 set: {bool(KEY_2)}", flush=True)
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
-# --- 4 SAFE PAIRS ---
 PAIRS = {
     "EURUSD": "EUR/USD",
     "GBPUSD": "GBP/USD",
@@ -39,41 +40,37 @@ MIN_RANGE_PIPS = {"EURUSD": 8, "GBPUSD": 10, "USDJPY": 8, "XAUUSD": 80}
 MIN_SL_PIPS = 3.0
 
 sent = {}
-active_trades = [] # Keeps track of trades to send TP feedback later
+active_trades = [] 
+key_toggle = False # Used to switch between keys
 
 def to_pips(diff, sym):
     return abs(diff) / PIP_SIZE[sym]
 
-# --- TELEGRAM SEND FUNCTION ---
-def send(msg):
-    if not TOKEN or not CHAT_ID:
-        print("No Telegram creds", flush=True); return
+def send(msg, is_vip=True):
+    target_id = VIP_CHAT_ID if is_vip else FREE_CHAT_ID
+    if not TOKEN or not target_id:
+        print(f"Missing creds for {'VIP' if is_vip else 'Free'}", flush=True); return
     try:
         requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-                      json={"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=15)
+                      json={"chat_id": target_id, "text": msg, "parse_mode": "HTML"}, timeout=15)
     except Exception as e:
-        print(f"Send fail: {e}", flush=True)
+        print(f"Send fail to {'VIP' if is_vip else 'Free'}: {e}", flush=True)
 
 def fmt_price(sym, v):
     if sym in ["GBPJPY", "USDJPY", "EURJPY"]: return f"{v:.3f}"
     if sym == "XAUUSD": return f"{v:.2f}"
     return f"{v:.5f}"
 
-# --- FORMAT SIGNAL (HIDES STRATEGY) ---
-def format_signal(sym, strat, direction, entry, sl, tp1, tp2, prev_high, prev_low, candle_time):
+def format_vip_signal(sym, direction, entry, sl, tp1, tp2, candle_time):
     sl_p = to_pips(entry - sl, sym)
     tp1_p = to_pips(tp1 - entry, sym)
     tp2_p = to_pips(tp2 - entry, sym)
-    
     time_str = candle_time.strftime('%H:%M') if hasattr(candle_time, 'strftime') else str(candle_time)
-    
-    # Determine the color emoji based on direction
     dir_emoji = "🟢" if "BUY" in direction else "🔴"
     
-    # We hide the strategy name and the H1 Range
     return (
         f"🚨 <b>{sym} | {direction} {dir_emoji}</b>\n"
-        f"💎 <b>Premium Setup</b>\n"
+        f"💎 <b>VIP Premium Setup</b>\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"➡️ <b>Entry:</b> <code>{fmt_price(sym, entry)}</code>\n"
         f"🛑 <b>SL:</b> <code>{fmt_price(sym, sl)}</code> ({sl_p:.1f} pips)\n"
@@ -84,21 +81,39 @@ def format_signal(sym, strat, direction, entry, sl, tp1, tp2, prev_high, prev_lo
         f"⚠️ <i>Manage your risk. Not financial advice.</i>"
     )
 
-# --- BATCH API INTEGRATION ---
+def format_free_teaser(sym, direction):
+    dir_emoji = "🟢" if "BUY" in direction else "🔴"
+    return (
+        f"👀 <b>VIP Alert Triggered</b> {dir_emoji}\n"
+        f"A <b>{sym}</b> {direction.split()[0]} signal just fired!\n\n"
+        f"🔒 <i>Entry, Stop Loss, and Take Profits are hidden from the free channel.</i>\n"
+        f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
+    )
+
+# --- BATCH API INTEGRATION (With Key Rotation) ---
 def get_batch_data(interval):
-    if not TWELVE_KEY: return {}
+    global key_toggle
+    
+    # Rotate keys to stay under daily limits
+    current_key = KEY_1 if not key_toggle else KEY_2
+    key_toggle = not key_toggle # Flip the switch for the next call
+    
+    if not current_key: 
+        print("Missing API Key for this cycle", flush=True)
+        return {}
+        
     interval_map = {"5m": "5min", "1m": "1min"}
     td_interval = interval_map.get(interval, interval)
     symbol_string = ",".join(PAIRS.values())
 
     try:
         url = "https://api.twelvedata.com/time_series"
-        params = {"symbol": symbol_string, "interval": td_interval, "outputsize": 100, "apikey": TWELVE_KEY, "timezone": "UTC"}
+        params = {"symbol": symbol_string, "interval": td_interval, "outputsize": 100, "apikey": current_key, "timezone": "UTC"}
         r = requests.get(url, params=params, timeout=20)
         j = r.json()
 
-        if isinstance(j, dict) and j.get("status") == "error":
-            print(f"TwelveData Batch error: {j.get('message')}", flush=True)
+        if isinstance(j, dict) and j.get("status") == "error": 
+            print(f"API Error ({'Key 1' if not key_toggle else 'Key 2'}): {j.get('message')}", flush=True)
             return {}
 
         result_dict = {}
@@ -115,8 +130,8 @@ def get_batch_data(interval):
             for col in ["o", "h", "l", "c"]: df[col] = df[col].astype(float)
             result_dict[sym] = df[["broker", "o", "h", "l", "c"]]
         return result_dict
-    except Exception as e:
-        print(f"Batch get_data error: {e}", flush=True)
+    except Exception as e: 
+        print(f"Batch Exception: {e}", flush=True)
         return {}
 
 def get_just_closed_h1(df5):
@@ -126,7 +141,6 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- STRATEGIES ---
 def check_s1(sym, df5, prev):
     if prev is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -144,12 +158,12 @@ def check_s1(sym, df5, prev):
     if c_low < pl and c_close > pl and c_close > c_open:
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
-        return ("STRATEGY 1", "BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
+        return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
     if c_high > ph and c_close < ph and c_close < c_open:
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
-        return ("STRATEGY 1", "SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
+        return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
     return None
 
 def check_s2(sym, df1, prev):
@@ -175,74 +189,62 @@ def check_s2(sym, df1, prev):
     if recent_high >= (ph - tolerance) and c_close < neckline_sell and c_open > neckline_sell and c_close < c_open:
         entry = c_close; sl = recent_high + (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
-        return ("STRATEGY 2", "SELL 🔴", entry, sl, tp1, tp2, current_1m["broker"])
+        return ("SELL 🔴", entry, sl, tp1, tp2, current_1m["broker"])
 
     recent_low = recent_1m["l"].min()
     if recent_low <= (pl + tolerance) and c_close > neckline_buy and c_open < neckline_buy and c_close > c_open:
         entry = c_close; sl = recent_low - (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
-        return ("STRATEGY 2", "BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
+        return ("BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
     return None
 
-# --- FEEDBACK TRACKER ---
 def check_active_trades(batch_1m):
     global active_trades
     trades_to_keep = []
     
     for trade in active_trades:
-        sym = trade["sym"]
-        direction = trade["direction"]
-        tp1 = trade["tp1"]
-        tp2 = trade["tp2"]
-        sl = trade["sl"]
+        sym, direction, tp1, tp2, sl = trade["sym"], trade["direction"], trade["tp1"], trade["tp2"], trade["sl"]
         
-        if sym not in batch_1m: 
-            trades_to_keep.append(trade)
-            continue
-            
+        if sym not in batch_1m: trades_to_keep.append(trade); continue
         df = batch_1m[sym]
-        if df is None or df.empty: 
-            trades_to_keep.append(trade)
-            continue
+        if df is None or df.empty: trades_to_keep.append(trade); continue
             
         current_price = float(df.iloc[-1]["c"])
         
-        # Check TP1 Hit
         if not trade["tp1_hit"]:
             if (direction == "BUY" and current_price >= tp1) or (direction == "SELL" and current_price <= tp1):
-                send(f"✅ <b>TP1 HIT</b> on <b>{sym}</b>!\nPrice: <code>{fmt_price(sym, current_price)}</code>\n\n<i>Secure partial profits and move SL to Break-Even!</i>")
+                send(f"✅ <b>VIP TP1 HIT</b> on <b>{sym}</b>!\nPrice: <code>{fmt_price(sym, current_price)}</code>\n\n<i>Secure partial profits and move SL to Break-Even!</i>", is_vip=True)
                 trade["tp1_hit"] = True
         
-        # Check TP2 Hit
         if (direction == "BUY" and current_price >= tp2) or (direction == "SELL" and current_price <= tp2):
-            send(f"🏆 <b>TP2 HIT</b> on <b>{sym}</b>! Full Trade Closed.\nPrice: <code>{fmt_price(sym, current_price)}</code>")
+            msg = f"🏆 <b>TP2 HIT</b> on <b>{sym}</b>! Full Trade Closed.\nPrice: <code>{fmt_price(sym, current_price)}</code>"
+            send(msg, is_vip=True)
+            send(msg + "\n\n👉 <i>Want these entries in real-time? Join VIP!</i>", is_vip=False) 
             continue 
             
-        # Check SL Hit
         if (direction == "BUY" and current_price <= sl) or (direction == "SELL" and current_price >= sl):
-            send(f"🛑 <b>SL HIT</b> on <b>{sym}</b>. Trade Closed.\nPrice: <code>{fmt_price(sym, current_price)}</code>")
+            send(f"🛑 <b>VIP SL HIT</b> on <b>{sym}</b>. Trade Closed.\nPrice: <code>{fmt_price(sym, current_price)}</code>", is_vip=True)
             continue 
             
         trades_to_keep.append(trade)
         
     active_trades = trades_to_keep
 
-
-# --- MAIN LOOP ---
 def bot_loop():
-    send("👋 <b>Welcome to Professor's Sweep Signals!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>")
-    print("Bot loop started", flush=True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
+    send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
+    
+    print("Bot loop started with API Key Rotation", flush=True)
     
     while True:
         try:
+            # The key automatically rotates inside get_batch_data
             batch_5m = get_batch_data("5m")
             time.sleep(2) 
             batch_1m = get_batch_data("1m")
             
-            # 1. Run Feedback Tracker
             check_active_trades(batch_1m)
             
-            # 2. Look for new signals
             for sym in PAIRS.keys():
                 try:
                     df5 = batch_5m.get(sym)
@@ -256,20 +258,22 @@ def bot_loop():
                     
                     s1 = check_s1(sym, df5, prev)
                     if s1:
-                        key = key_base + "_S1_" + s1[1]
+                        key = key_base + "_S1_" + s1[0]
                         if key not in sent:
                             sent[key] = True
-                            _, direction, entry, sl, tp1, tp2, c_time = s1
-                            send(format_signal(sym, "S1", direction, entry, sl, tp1, tp2, prev["high"], prev["low"], c_time))
+                            direction, entry, sl, tp1, tp2, c_time = s1
+                            send(format_vip_signal(sym, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
+                            send(format_free_teaser(sym, direction), is_vip=False)
                             active_trades.append({"sym": sym, "direction": direction.split()[0], "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
                     
                     s2 = check_s2(sym, df1, prev)
                     if s2:
-                        key = key_base + "_S2_" + s2[1]
+                        key = key_base + "_S2_" + s2[0]
                         if key not in sent:
                             sent[key] = True
-                            _, direction, entry, sl, tp1, tp2, c_time = s2
-                            send(format_signal(sym, "S2", direction, entry, sl, tp1, tp2, prev["high"], prev["low"], c_time))
+                            direction, entry, sl, tp1, tp2, c_time = s2
+                            send(format_vip_signal(sym, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
+                            send(format_free_teaser(sym, direction), is_vip=False)
                             active_trades.append({"sym": sym, "direction": direction.split()[0], "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
 
                 except Exception as e:
