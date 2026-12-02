@@ -26,28 +26,22 @@ print(f"TOKEN set: {bool(TOKEN)} CHAT_ID set: {bool(CHAT_ID)} TWELVE_KEY set: {b
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
-# --- THE 8 OPTIMIZED PAIRS ---
+# --- THE 4 SAFE PAIRS (To respect the 8-credit limit) ---
 PAIRS = {
     "EURUSD": "EUR/USD",
     "GBPUSD": "GBP/USD",
     "USDJPY": "USD/JPY",
-    "AUDUSD": "AUD/USD",
-    "USDCAD": "USD/CAD",
-    "XAUUSD": "XAU/USD",
-    "GBPJPY": "GBP/JPY",
-    "EURJPY": "EUR/JPY"
+    "XAUUSD": "XAU/USD"
 }
 
 PIP_SIZE = {
-    "EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001, "USDCAD": 0.0001,
-    "USDJPY": 0.01, "EURJPY": 0.01, "GBPJPY": 0.01,
-    "XAUUSD": 0.1
+    "EURUSD": 0.0001, "GBPUSD": 0.0001,
+    "USDJPY": 0.01, "XAUUSD": 0.1
 }
 
 MIN_RANGE_PIPS = {
-    "EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8, "USDCAD": 8,
-    "USDJPY": 8, "EURJPY": 10, "GBPJPY": 15,
-    "XAUUSD": 80
+    "EURUSD": 8, "GBPUSD": 10, 
+    "USDJPY": 8, "XAUUSD": 80
 }
 
 MIN_SL_PIPS = 3.0
@@ -66,7 +60,7 @@ def send(msg):
         print(f"Send fail: {e}", flush=True)
 
 def fmt_price(sym, v):
-    if sym in ["GBPJPY", "USDJPY", "EURJPY"]: return f"{v:.3f}"
+    if sym in ["USDJPY"]: return f"{v:.3f}"
     if sym == "XAUUSD": return f"{v:.2f}"
     return f"{v:.5f}"
 
@@ -89,7 +83,7 @@ def format_signal(sym, strat, direction, entry, sl, tp1, tp2, prev_high, prev_lo
         f"⚠️ Check MT5, use your risk."
     )
 
-# --- BATCH API INTEGRATION (Saves API Credits) ---
+# --- BATCH API INTEGRATION ---
 def get_batch_data(interval):
     if not TWELVE_KEY:
         print("Missing TWELVEDATA_API_KEY", flush=True)
@@ -98,7 +92,7 @@ def get_batch_data(interval):
     interval_map = {"5m": "5min", "1m": "1min"}
     td_interval = interval_map.get(interval, interval)
     
-    # Join all symbols with a comma: "EUR/USD,GBP/USD,etc..."
+    # Join all 4 symbols
     symbol_string = ",".join(PAIRS.values())
 
     try:
@@ -119,7 +113,6 @@ def get_batch_data(interval):
 
         result_dict = {}
         
-        # TwelveData returns a dict where the key is the symbol name
         for sym, ticker in PAIRS.items():
             if ticker not in j:
                 continue
@@ -235,15 +228,18 @@ def check_s2(sym, df1, prev):
 
 # --- MAIN LOOP ---
 def bot_loop():
-    send("✅ KeepSweepBot LIVE - Batch API Active | SAST Timezone")
+    send("✅ KeepSweepBot LIVE - 4 Pairs Active | SAST Timezone")
     print("Bot loop started", flush=True)
     
     while True:
         try:
-            # 1. Fetch ALL 5m data in ONE request (1 API Credit)
+            # Fetch ALL 5m data for 4 pairs (4 credits)
             batch_5m = get_batch_data("5m")
             
-            # 2. Fetch ALL 1m data in ONE request (1 API Credit)
+            # Small delay between batch calls to be extra safe
+            time.sleep(2) 
+            
+            # Fetch ALL 1m data for 4 pairs (4 credits)
             batch_1m = get_batch_data("1m")
             
             for sym in PAIRS.keys():
@@ -284,9 +280,9 @@ def bot_loop():
             print(f"Loop err: {e}", flush=True)
             traceback.print_exc()
             
-        # Sleep 65 seconds. We only use 2 API credits per cycle.
-        # Limit is 8 per minute. We are extremely safe.
-        time.sleep(65) 
+        # 4 pairs * 2 timeframes = 8 credits. 
+        # Sleeping 75 seconds ensures we never hit the 8-credit/minute limit.
+        time.sleep(75) 
 
 threading.Thread(target=bot_loop, daemon=True).start()
 
