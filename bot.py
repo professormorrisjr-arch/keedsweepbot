@@ -24,9 +24,10 @@ TWELVE_KEY = os.environ.get("TWELVEDATA_API_KEY", "")
 
 print(f"TOKEN set: {bool(TOKEN)} CHAT_ID set: {bool(CHAT_ID)} TWELVE_KEY set: {bool(TWELVE_KEY)}", flush=True)
 
-BROKER_TZ = ZoneInfo("Europe/Athens")
+# --- TIMEZONE FIX (Johannesburg / SAST) ---
+BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
-# --- THE NEW 8 PAIRS ---
+# --- THE 8 OPTIMIZED PAIRS ---
 PAIRS = {
     "EURUSD": "EUR/USD",
     "GBPUSD": "GBP/USD",
@@ -75,6 +76,10 @@ def format_signal(sym, strat, direction, entry, sl, tp1, tp2, prev_high, prev_lo
     tp1_p = to_pips(tp1 - entry, sym)
     tp2_p = to_pips(tp2 - entry, sym)
     rng = to_pips(prev_high - prev_low, sym)
+    
+    # Format the time nicely in SAST
+    time_str = candle_time.strftime('%H:%M') if hasattr(candle_time, 'strftime') else str(candle_time)
+    
     return (
         f"🔥 {sym} | {strat} | {direction}\n"
         f"➡️ Entry: {fmt_price(sym, entry)}\n"
@@ -82,7 +87,7 @@ def format_signal(sym, strat, direction, entry, sl, tp1, tp2, prev_high, prev_lo
         f"🎯 TP1 Mid: {fmt_price(sym, tp1)} ({tp1_p:.1f} pips)\n"
         f"🎯 TP2 Opposite: {fmt_price(sym, tp2)} ({tp2_p:.1f} pips)\n"
         f"📊 Prev H1: H {fmt_price(sym, prev_high)} / L {fmt_price(sym, prev_low)} | Range {rng:.1f} pips\n"
-        f"🕯️ Candle: {candle_time} SAST\n"
+        f"🕯️ Candle: {time_str} SAST\n"
         f"⚠️ Check MT5, use your risk."
     )
 
@@ -114,7 +119,10 @@ def get_data(symbol, interval):
         df = df.rename(columns={"datetime": "time", "open": "o", "high": "h", "low": "l", "close": "c"})
         df["time"] = pd.to_datetime(df["time"])
         df = df.sort_values("time").reset_index(drop=True)
+        
+        # Convert to SAST
         df["broker"] = df["time"].dt.tz_localize("UTC").dt.tz_convert(BROKER_TZ)
+        
         for col in ["o", "h", "l", "c"]:
             df[col] = df[col].astype(float)
         return df[["broker", "o", "h", "l", "c"]]
@@ -209,7 +217,7 @@ def check_s2(sym, df1, prev):
 
 # --- MAIN LOOP ---
 def bot_loop():
-    send("✅ KeepSweepBot LIVE - TwelveData Active | S1 & S2 Optimized")
+    send("✅ KeepSweepBot LIVE - TwelveData Active | SAST Timezone Fixed")
     print("Bot loop started", flush=True)
     
     while True:
@@ -219,7 +227,7 @@ def bot_loop():
                     # Fetch 5m for S1 and H1 context
                     df5 = get_data(ticker, "5m")
                     if df5 is None: 
-                        time.sleep(2) # Small delay between API calls to avoid limits
+                        time.sleep(2) 
                         continue
                     
                     prev = get_just_closed_h1(df5)
@@ -236,7 +244,7 @@ def bot_loop():
                             _, direction, entry, sl, tp1, tp2, c_time = s1
                             send(format_signal(sym, "S1 (5m Sweep)", direction, entry, sl, tp1, tp2, prev["high"], prev["low"], c_time))
                     
-                    # Fetch 1m for S2 (Wait 2 secs to respect API limit)
+                    # Fetch 1m for S2
                     time.sleep(2)
                     df1 = get_data(ticker, "1m")
                     if df1 is None: continue
@@ -258,8 +266,6 @@ def bot_loop():
             print(f"Loop err: {e}", flush=True)
             traceback.print_exc()
             
-        # 8 pairs * 2 calls = 16 calls. 
-        # Sleep 120 seconds ensures we never hit the 8 calls/minute limit.
         time.sleep(120) 
 
 threading.Thread(target=bot_loop, daemon=True).start()
