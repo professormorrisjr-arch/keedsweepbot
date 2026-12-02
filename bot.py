@@ -24,7 +24,6 @@ TWELVE_KEY = os.environ.get("TWELVEDATA_API_KEY", "")
 
 print(f"TOKEN set: {bool(TOKEN)} CHAT_ID set: {bool(CHAT_ID)} TWELVE_KEY set: {bool(TWELVE_KEY)}", flush=True)
 
-# --- TIMEZONE FIX (Johannesburg / SAST) ---
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
 # --- THE 8 OPTIMIZED PAIRS ---
@@ -77,7 +76,6 @@ def format_signal(sym, strat, direction, entry, sl, tp1, tp2, prev_high, prev_lo
     tp2_p = to_pips(tp2 - entry, sym)
     rng = to_pips(prev_high - prev_low, sym)
     
-    # Format the time nicely in SAST
     time_str = candle_time.strftime('%H:%M') if hasattr(candle_time, 'strftime') else str(candle_time)
     
     return (
@@ -91,44 +89,64 @@ def format_signal(sym, strat, direction, entry, sl, tp1, tp2, prev_high, prev_lo
         f"⚠️ Check MT5, use your risk."
     )
 
-# --- TWELVEDATA INTEGRATION ---
-def get_data(symbol, interval):
+# --- BATCH API INTEGRATION (Saves API Credits) ---
+def get_batch_data(interval):
     if not TWELVE_KEY:
         print("Missing TWELVEDATA_API_KEY", flush=True)
-        return None
-    interval_map = {"5m": "5min", "1m": "1min", "1h": "1h"}
+        return {}
+
+    interval_map = {"5m": "5min", "1m": "1min"}
     td_interval = interval_map.get(interval, interval)
+    
+    # Join all symbols with a comma: "EUR/USD,GBP/USD,etc..."
+    symbol_string = ",".join(PAIRS.values())
+
     try:
         url = "https://api.twelvedata.com/time_series"
         params = {
-            "symbol": symbol,
+            "symbol": symbol_string,
             "interval": td_interval,
             "outputsize": 100,
             "apikey": TWELVE_KEY,
             "timezone": "UTC"
         }
-        r = requests.get(url, params=params, timeout=15)
+        r = requests.get(url, params=params, timeout=20)
         j = r.json()
-        if j.get("status") == "error":
-            print(f"TwelveData error {symbol}: {j.get('message')}", flush=True)
-            return None
-        values = j.get("values", [])
-        if not values: return None
+
+        if isinstance(j, dict) and j.get("status") == "error":
+            print(f"TwelveData Batch error: {j.get('message')}", flush=True)
+            return {}
+
+        result_dict = {}
         
-        df = pd.DataFrame(values)
-        df = df.rename(columns={"datetime": "time", "open": "o", "high": "h", "low": "l", "close": "c"})
-        df["time"] = pd.to_datetime(df["time"])
-        df = df.sort_values("time").reset_index(drop=True)
-        
-        # Convert to SAST
-        df["broker"] = df["time"].dt.tz_localize("UTC").dt.tz_convert(BROKER_TZ)
-        
-        for col in ["o", "h", "l", "c"]:
-            df[col] = df[col].astype(float)
-        return df[["broker", "o", "h", "l", "c"]]
+        # TwelveData returns a dict where the key is the symbol name
+        for sym, ticker in PAIRS.items():
+            if ticker not in j:
+                continue
+            
+            sym_data = j[ticker]
+            if "values" not in sym_data:
+                continue
+                
+            values = sym_data["values"]
+            if not values: continue
+
+            df = pd.DataFrame(values)
+            df = df.rename(columns={"datetime": "time", "open": "o", "high": "h", "low": "l", "close": "c"})
+            df["time"] = pd.to_datetime(df["time"])
+            df = df.sort_values("time").reset_index(drop=True)
+            
+            df["broker"] = df["time"].dt.tz_localize("UTC").dt.tz_convert(BROKER_TZ)
+            for col in ["o", "h", "l", "c"]:
+                df[col] = df[col].astype(float)
+                
+            result_dict[sym] = df[["broker", "o", "h", "l", "c"]]
+            
+        return result_dict
+
     except Exception as e:
-        print(f"get_data error {symbol}: {e}", flush=True)
-        return None
+        print(f"Batch get_data error: {e}", flush=True)
+        return {}
 
 def get_just_closed_h1(df5):
     if df5 is None or df5.empty: return None
@@ -217,17 +235,23 @@ def check_s2(sym, df1, prev):
 
 # --- MAIN LOOP ---
 def bot_loop():
-    send("✅ KeepSweepBot LIVE - TwelveData Active | SAST Timezone Fixed")
+    send("✅ KeepSweepBot LIVE - Batch API Active | SAST Timezone")
     print("Bot loop started", flush=True)
     
     while True:
         try:
-            for sym, ticker in PAIRS.items():
+            # 1. Fetch ALL 5m data in ONE request (1 API Credit)
+            batch_5m = get_batch_data("5m")
+            
+            # 2. Fetch ALL 1m data in ONE request (1 API Credit)
+            batch_1m = get_batch_data("1m")
+            
+            for sym in PAIRS.keys():
                 try:
-                    # Fetch 5m for S1 and H1 context
-                    df5 = get_data(ticker, "5m")
-                    if df5 is None: 
-                        time.sleep(2) 
+                    df5 = batch_5m.get(sym)
+                    df1 = batch_1m.get(sym)
+                    
+                    if df5 is None or df1 is None: 
                         continue
                     
                     prev = get_just_closed_h1(df5)
@@ -244,11 +268,6 @@ def bot_loop():
                             _, direction, entry, sl, tp1, tp2, c_time = s1
                             send(format_signal(sym, "S1 (5m Sweep)", direction, entry, sl, tp1, tp2, prev["high"], prev["low"], c_time))
                     
-                    # Fetch 1m for S2
-                    time.sleep(2)
-                    df1 = get_data(ticker, "1m")
-                    if df1 is None: continue
-                    
                     # Check S2
                     s2 = check_s2(sym, df1, prev)
                     if s2:
@@ -260,13 +279,14 @@ def bot_loop():
 
                 except Exception as e:
                     print(f"Pair err {sym}: {e}", flush=True)
-                    traceback.print_exc()
                     
         except Exception as e:
             print(f"Loop err: {e}", flush=True)
             traceback.print_exc()
             
-        time.sleep(120) 
+        # Sleep 65 seconds. We only use 2 API credits per cycle.
+        # Limit is 8 per minute. We are extremely safe.
+        time.sleep(65) 
 
 threading.Thread(target=bot_loop, daemon=True).start()
 
