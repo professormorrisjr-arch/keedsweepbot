@@ -27,17 +27,23 @@ print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)}", flush=True
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
+# --- THE 6 MASTER PAIRS ---
 PAIRS = {
     "EURUSD": "EURUSD",
     "GBPUSD": "GBPUSD",
     "USDJPY": "USDJPY",
-    "XAUUSD": "XAUUSD"
+    "XAUUSD": "XAUUSD",
+    "GBPJPY": "GBPJPY",
+    "AUDUSD": "AUDUSD"
 }
 
-PIP_SIZE = {"EURUSD": 0.0001, "GBPUSD": 0.0001, "USDJPY": 0.01, "XAUUSD": 0.1}
-MIN_RANGE_PIPS = {"EURUSD": 8, "GBPUSD": 10, "USDJPY": 8, "XAUUSD": 80}
-MIN_SL_PIPS = 3.0
+PIP_SIZE = {"EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001, 
+            "USDJPY": 0.01, "GBPJPY": 0.01, "XAUUSD": 0.1}
 
+MIN_RANGE_PIPS = {"EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
+                  "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 80}
+
+MIN_SL_PIPS = 3.0
 sent = {}
 active_trades = [] 
 
@@ -94,14 +100,23 @@ def format_free_teaser(sym, direction):
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
 
+# --- HELPER: CALCULATE 200 EMA ---
+def calculate_ema(df, period=200):
+    if df is None or len(df) < period:
+        return None
+    # Calculate EMA on the close price
+    df['ema'] = df['c'].ewm(span=period, adjust=False).mean()
+    return float(df.iloc[-1]['ema'])
+
+# --- BATCH API INTEGRATION (With EMA) ---
 def get_batch_data(interval):
-    interval_map = {"5m": "5m", "1m": "1m"}
+    interval_map = {"5m": "5m", "1m": "1m", "1h": "1h"}
     bq_interval = interval_map.get(interval, interval)
     
     result_dict = {}
     for sym, ticker in PAIRS.items():
         try:
-            bars = bq.ohlc(ticker, interval=bq_interval, limit=100)
+            bars = bq.ohlc(ticker, interval=bq_interval, limit=250) # Need 250 candles for 200 EMA
             if not bars: continue
                 
             df = pd.DataFrame(bars)
@@ -121,7 +136,8 @@ def get_batch_data(interval):
             for col in ["o", "h", "l", "c"]:
                 df[col] = df[col].astype(float)
                 
-            result_dict[sym] = df[["broker", "o", "h", "l", "c"]]
+            ema_val = calculate_ema(df, 200) if interval == "1h" else None
+            result_dict[sym] = {"df": df[["broker", "o", "h", "l", "c"]], "ema": ema_val}
             
         except Exception as e:
             print(f"Biquote error {sym}: {e}", flush=True)
@@ -135,7 +151,8 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-def check_s1(sym, df5, prev):
+# --- UPDATED S1 WITH EMA FILTER ---
+def check_s1(sym, df5, prev, ema_trend):
     if prev is None: return None
     ph, pl = prev["high"], prev["low"]
     if to_pips(ph - pl, sym) < MIN_RANGE_PIPS[sym]: return None
@@ -149,18 +166,27 @@ def check_s1(sym, df5, prev):
     c_high, c_low, c_open, c_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
     if current_5m["broker"].minute > 45: return None
 
+    # BUY SIGNAL
     if c_low < pl and c_close > pl and c_close > c_open:
+        # Trend Filter: Only buy if price is above the 200 EMA
+        if ema_trend and c_close < ema_trend: return None
+        
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
+    # SELL SIGNAL
     if c_high > ph and c_close < ph and c_close < c_open:
+        # Trend Filter: Only sell if price is below the 200 EMA
+        if ema_trend and c_close > ema_trend: return None
+        
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
     return None
 
-def check_s2(sym, df1, prev):
+# --- UPDATED S2 WITH EMA FILTER ---
+def check_s2(sym, df1, prev, ema_trend):
     if prev is None or df1 is None: return None
     ph, pl = prev["high"], prev["low"]
     mid = (ph + pl) / 2
@@ -179,20 +205,27 @@ def check_s2(sym, df1, prev):
     c_high, c_low, c_open, c_close = float(current_1m["h"]), float(current_1m["l"]), float(current_1m["o"]), float(current_1m["c"])
     if current_1m["broker"].minute > 55: return None
 
+    # SELL SIGNAL
     recent_high = recent_1m["h"].max()
     if recent_high >= (ph - tolerance) and c_close < neckline_sell and c_open > neckline_sell and c_close < c_open:
+        # Trend Filter: Only sell if price is below the 200 EMA
+        if ema_trend and c_close > ema_trend: return None
+        
         entry = c_close; sl = recent_high + (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_1m["broker"])
 
+    # BUY SIGNAL
     recent_low = recent_1m["l"].min()
     if recent_low <= (pl + tolerance) and c_close > neckline_buy and c_open < neckline_buy and c_close > c_open:
+        # Trend Filter: Only buy if price is above the 200 EMA
+        if ema_trend and c_close < ema_trend: return None
+        
         entry = c_close; sl = recent_low - (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
     return None
 
-# --- UPDATED TRADE TRACKER WITH STATS ---
 def check_active_trades(batch_1m):
     global active_trades, daily_stats
     trades_to_keep = []
@@ -201,7 +234,7 @@ def check_active_trades(batch_1m):
         sym, direction, tp1, tp2, sl = trade["sym"], trade["direction"], trade["tp1"], trade["tp2"], trade["sl"]
         
         if sym not in batch_1m: trades_to_keep.append(trade); continue
-        df = batch_1m[sym]
+        df = batch_1m[sym]["df"]
         if df is None or df.empty: trades_to_keep.append(trade); continue
             
         current_price = float(df.iloc[-1]["c"])
@@ -216,7 +249,6 @@ def check_active_trades(batch_1m):
             send(msg, is_vip=True)
             send(msg + "\n\n👉 <i>Want these entries in real-time? Join VIP!</i>", is_vip=False) 
             
-            # Update Stats
             daily_stats["wins"] += 1
             tp_pips = to_pips(abs(tp2 - trade["entry"]), sym)
             daily_stats["pips"] += tp_pips
@@ -225,7 +257,6 @@ def check_active_trades(batch_1m):
         if (direction == "BUY" and current_price <= sl) or (direction == "SELL" and current_price >= sl):
             send(f"🛑 <b>VIP SL HIT</b> on <b>{sym}</b>. Trade Closed.\nPrice: <code>{fmt_price(sym, current_price)}</code>", is_vip=True)
             
-            # Update Stats
             daily_stats["losses"] += 1
             sl_pips = to_pips(abs(trade["entry"] - sl), sym)
             daily_stats["pips"] -= sl_pips
@@ -238,9 +269,8 @@ def check_active_trades(batch_1m):
 def send_daily_report():
     global daily_stats, last_report_day
     today = datetime.now(BROKER_TZ).date()
-    
-    # Only send once per day at 23:55 SAST
     now_b = datetime.now(BROKER_TZ)
+    
     if now_b.hour == 23 and now_b.minute >= 55 and last_report_day != today:
         total_trades = daily_stats["wins"] + daily_stats["losses"]
         if total_trades > 0:
@@ -262,37 +292,50 @@ def send_daily_report():
             send(report, is_vip=True)
             send(report.replace("SWEEP MASTER DAILY REPORT", "FREE CHANNEL SUMMARY") + "\n\n🔒 <i>Want the exact entries? Join VIP.</i>", is_vip=False)
             
-            # Reset stats for the next day
             daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
             last_report_day = today
 
 def bot_loop():
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD, GBPJPY, AUDUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with Daily Reports", flush=True)
+    print("Bot loop started with EMA & Session Filters", flush=True)
     
     while True:
         try:
+            now_b = datetime.now(BROKER_TZ)
+            # --- SESSION FILTER: Only scan between 08:00 and 18:00 SAST ---
+            if now_b.hour < 8 or now_b.hour >= 18:
+                time.sleep(60) # Sleep for 1 minute and check again
+                continue
+            
             batch_5m = get_batch_data("5m")
             time.sleep(1) 
             batch_1m = get_batch_data("1m")
+            time.sleep(1)
+            batch_1h = get_batch_data("1h") # Fetch 1H data for the 200 EMA
             
             check_active_trades(batch_1m)
-            send_daily_report() # Checks if it's time to send the report
+            send_daily_report()
             
             for sym in PAIRS.keys():
                 try:
-                    df5 = batch_5m.get(sym)
-                    df1 = batch_1m.get(sym)
-                    if df5 is None or df1 is None: continue
+                    data_5m = batch_5m.get(sym)
+                    data_1m = batch_1m.get(sym)
+                    data_1h = batch_1h.get(sym)
+                    
+                    if not data_5m or not data_1m or not data_1h: continue
+                    
+                    df5 = data_5m["df"]
+                    df1 = data_1m["df"]
+                    ema_trend = data_1h["ema"] # The 1H 200 EMA
                     
                     prev = get_just_closed_h1(df5)
                     if prev is None: continue
                     
                     key_base = f"{sym}_{prev['time']}"
                     
-                    s1 = check_s1(sym, df5, prev)
+                    s1 = check_s1(sym, df5, prev, ema_trend)
                     if s1:
                         key = key_base + "_S1_" + s1[0]
                         if key not in sent:
@@ -302,7 +345,7 @@ def bot_loop():
                             send(format_free_teaser(sym, direction), is_vip=False)
                             active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
                     
-                    s2 = check_s2(sym, df1, prev)
+                    s2 = check_s2(sym, df1, prev, ema_trend)
                     if s2:
                         key = key_base + "_S2_" + s2[0]
                         if key not in sent:
