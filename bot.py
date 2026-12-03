@@ -3,7 +3,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import pandas as pd
 from flask import Flask
-from biquote import Biquote # <-- New import
+from biquote import Biquote
 
 app = Flask(__name__)
 
@@ -93,15 +93,12 @@ def format_free_teaser(sym, direction):
 
 # --- BIQUOTE API INTEGRATION ---
 def get_batch_data(interval):
-    # Biquote intervals: "1m", "5m", "1h" (case sensitive)
     interval_map = {"5m": "5m", "1m": "1m"}
     bq_interval = interval_map.get(interval, interval)
     
     result_dict = {}
     for sym, ticker in PAIRS.items():
         try:
-            # Fetch OHLC candles. We need enough history for our logic.
-            # bq.ohlc returns a list of dicts with open, high, low, close, time
             bars = bq.ohlc(ticker, interval=bq_interval, limit=100)
             
             if not bars:
@@ -109,19 +106,22 @@ def get_batch_data(interval):
                 continue
                 
             df = pd.DataFrame(bars)
-            # Biquote uses 'time' (ISO string) or 'openTime' depending on endpoint
-            # We rename to match our existing logic
+            
             if 'time' in df.columns:
                 df = df.rename(columns={'time': 'time', 'open': 'o', 'high': 'h', 'low': 'l', 'close': 'c'})
             else:
-                # Fallback for 'openTime'
                 df = df.rename(columns={'openTime': 'time', 'open': 'o', 'high': 'h', 'low': 'l', 'close': 'c'})
             
             df['time'] = pd.to_datetime(df['time'])
             df = df.sort_values('time').reset_index(drop=True)
             
-            # Convert to SAST
-            df['broker'] = df['time'].dt.tz_localize('UTC').dt.tz_convert(BROKER_TZ)
+            # --- TIMEZONE FIX ---
+            # Check if the datetime object already has a timezone attached
+            if df['time'].dt.tz is not None:
+                df['broker'] = df['time'].dt.tz_convert(BROKER_TZ)
+            else:
+                df['broker'] = df['time'].dt.tz_localize('UTC').dt.tz_convert(BROKER_TZ)
+            # --------------------
             
             for col in ["o", "h", "l", "c"]:
                 df[col] = df[col].astype(float)
@@ -233,12 +233,12 @@ def bot_loop():
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with Biquote", flush=True)
+    print("Bot loop started with Biquote (Fixed Timezone)", flush=True)
     
     while True:
         try:
             batch_5m = get_batch_data("5m")
-            time.sleep(1) # Small delay
+            time.sleep(1) 
             batch_1m = get_batch_data("1m")
             
             check_active_trades(batch_1m)
