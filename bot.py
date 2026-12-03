@@ -3,6 +3,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import pandas as pd
 from flask import Flask
+from biquote import Biquote # <-- New import
 
 app = Flask(__name__)
 
@@ -21,18 +22,16 @@ threading.Thread(target=run_flask, daemon=True).start()
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
 FREE_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "") 
 VIP_CHAT_ID = os.environ.get("VIP_CHAT_ID", "")       
-KEY_1 = os.environ.get("TWELVEDATA_API_KEY", "")
-KEY_2 = os.environ.get("TWELVEDATA_API_KEY_2", "") 
 
-print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)} KEY_1 set: {bool(KEY_1)} KEY_2 set: {bool(KEY_2)}", flush=True)
+print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)}", flush=True)
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
 PAIRS = {
-    "EURUSD": "EUR/USD",
-    "GBPUSD": "GBP/USD",
-    "USDJPY": "USD/JPY",
-    "XAUUSD": "XAU/USD"
+    "EURUSD": "EURUSD",
+    "GBPUSD": "GBPUSD",
+    "USDJPY": "USDJPY",
+    "XAUUSD": "XAUUSD"
 }
 
 PIP_SIZE = {"EURUSD": 0.0001, "GBPUSD": 0.0001, "USDJPY": 0.01, "XAUUSD": 0.1}
@@ -41,7 +40,9 @@ MIN_SL_PIPS = 3.0
 
 sent = {}
 active_trades = [] 
-key_toggle = False 
+
+# Initialize Biquote client
+bq = Biquote()
 
 def to_pips(diff, sym):
     return abs(diff) / PIP_SIZE[sym]
@@ -90,46 +91,47 @@ def format_free_teaser(sym, direction):
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
 
-# --- BATCH API INTEGRATION (Forced to Key 1) ---
+# --- BIQUOTE API INTEGRATION ---
 def get_batch_data(interval):
-    # Temporarily forced to KEY_1 to avoid the daily limit error on Key 2
-    current_key = KEY_1 
+    # Biquote intervals: "1m", "5m", "1h" (case sensitive)
+    interval_map = {"5m": "5m", "1m": "1m"}
+    bq_interval = interval_map.get(interval, interval)
     
-    if not current_key: 
-        print("Missing API Key for this cycle", flush=True)
-        return {}
-        
-    interval_map = {"5m": "5min", "1m": "1min"}
-    td_interval = interval_map.get(interval, interval)
-    symbol_string = ",".join(PAIRS.values())
-
-    try:
-        url = "https://api.twelvedata.com/time_series"
-        params = {"symbol": symbol_string, "interval": td_interval, "outputsize": 100, "apikey": current_key, "timezone": "UTC"}
-        r = requests.get(url, params=params, timeout=20)
-        j = r.json()
-
-        if isinstance(j, dict) and j.get("status") == "error": 
-            print(f"API Error (Key 1): {j.get('message')}", flush=True)
-            return {}
-
-        result_dict = {}
-        for sym, ticker in PAIRS.items():
-            if ticker not in j or "values" not in j[ticker]: continue
-            values = j[ticker]["values"]
-            if not values: continue
-
-            df = pd.DataFrame(values)
-            df = df.rename(columns={"datetime": "time", "open": "o", "high": "h", "low": "l", "close": "c"})
-            df["time"] = pd.to_datetime(df["time"])
-            df = df.sort_values("time").reset_index(drop=True)
-            df["broker"] = df["time"].dt.tz_localize("UTC").dt.tz_convert(BROKER_TZ)
-            for col in ["o", "h", "l", "c"]: df[col] = df[col].astype(float)
+    result_dict = {}
+    for sym, ticker in PAIRS.items():
+        try:
+            # Fetch OHLC candles. We need enough history for our logic.
+            # bq.ohlc returns a list of dicts with open, high, low, close, time
+            bars = bq.ohlc(ticker, interval=bq_interval, limit=100)
+            
+            if not bars:
+                print(f"No data for {sym}", flush=True)
+                continue
+                
+            df = pd.DataFrame(bars)
+            # Biquote uses 'time' (ISO string) or 'openTime' depending on endpoint
+            # We rename to match our existing logic
+            if 'time' in df.columns:
+                df = df.rename(columns={'time': 'time', 'open': 'o', 'high': 'h', 'low': 'l', 'close': 'c'})
+            else:
+                # Fallback for 'openTime'
+                df = df.rename(columns={'openTime': 'time', 'open': 'o', 'high': 'h', 'low': 'l', 'close': 'c'})
+            
+            df['time'] = pd.to_datetime(df['time'])
+            df = df.sort_values('time').reset_index(drop=True)
+            
+            # Convert to SAST
+            df['broker'] = df['time'].dt.tz_localize('UTC').dt.tz_convert(BROKER_TZ)
+            
+            for col in ["o", "h", "l", "c"]:
+                df[col] = df[col].astype(float)
+                
             result_dict[sym] = df[["broker", "o", "h", "l", "c"]]
-        return result_dict
-    except Exception as e: 
-        print(f"Batch Exception: {e}", flush=True)
-        return {}
+            
+        except Exception as e:
+            print(f"Biquote error {sym}: {e}", flush=True)
+            
+    return result_dict
 
 def get_just_closed_h1(df5):
     if df5 is None or df5.empty: return None
@@ -231,12 +233,12 @@ def bot_loop():
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started (Key 1 Only)", flush=True)
+    print("Bot loop started with Biquote", flush=True)
     
     while True:
         try:
             batch_5m = get_batch_data("5m")
-            time.sleep(2) 
+            time.sleep(1) # Small delay
             batch_1m = get_batch_data("1m")
             
             check_active_trades(batch_1m)
