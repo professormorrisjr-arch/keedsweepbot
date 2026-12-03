@@ -41,7 +41,10 @@ MIN_SL_PIPS = 3.0
 sent = {}
 active_trades = [] 
 
-# Initialize Biquote client
+# --- DAILY STATS TRACKER ---
+daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
+last_report_day = None
+
 bq = Biquote()
 
 def to_pips(diff, sym):
@@ -91,7 +94,6 @@ def format_free_teaser(sym, direction):
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
 
-# --- BIQUOTE API INTEGRATION ---
 def get_batch_data(interval):
     interval_map = {"5m": "5m", "1m": "1m"}
     bq_interval = interval_map.get(interval, interval)
@@ -100,13 +102,9 @@ def get_batch_data(interval):
     for sym, ticker in PAIRS.items():
         try:
             bars = bq.ohlc(ticker, interval=bq_interval, limit=100)
-            
-            if not bars:
-                print(f"No data for {sym}", flush=True)
-                continue
+            if not bars: continue
                 
             df = pd.DataFrame(bars)
-            
             if 'time' in df.columns:
                 df = df.rename(columns={'time': 'time', 'open': 'o', 'high': 'h', 'low': 'l', 'close': 'c'})
             else:
@@ -115,13 +113,10 @@ def get_batch_data(interval):
             df['time'] = pd.to_datetime(df['time'])
             df = df.sort_values('time').reset_index(drop=True)
             
-            # --- TIMEZONE FIX ---
-            # Check if the datetime object already has a timezone attached
             if df['time'].dt.tz is not None:
                 df['broker'] = df['time'].dt.tz_convert(BROKER_TZ)
             else:
                 df['broker'] = df['time'].dt.tz_localize('UTC').dt.tz_convert(BROKER_TZ)
-            # --------------------
             
             for col in ["o", "h", "l", "c"]:
                 df[col] = df[col].astype(float)
@@ -197,8 +192,9 @@ def check_s2(sym, df1, prev):
         return ("BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
     return None
 
+# --- UPDATED TRADE TRACKER WITH STATS ---
 def check_active_trades(batch_1m):
-    global active_trades
+    global active_trades, daily_stats
     trades_to_keep = []
     
     for trade in active_trades:
@@ -219,21 +215,62 @@ def check_active_trades(batch_1m):
             msg = f"🏆 <b>TP2 HIT</b> on <b>{sym}</b>! Full Trade Closed.\nPrice: <code>{fmt_price(sym, current_price)}</code>"
             send(msg, is_vip=True)
             send(msg + "\n\n👉 <i>Want these entries in real-time? Join VIP!</i>", is_vip=False) 
+            
+            # Update Stats
+            daily_stats["wins"] += 1
+            tp_pips = to_pips(abs(tp2 - trade["entry"]), sym)
+            daily_stats["pips"] += tp_pips
             continue 
             
         if (direction == "BUY" and current_price <= sl) or (direction == "SELL" and current_price >= sl):
             send(f"🛑 <b>VIP SL HIT</b> on <b>{sym}</b>. Trade Closed.\nPrice: <code>{fmt_price(sym, current_price)}</code>", is_vip=True)
+            
+            # Update Stats
+            daily_stats["losses"] += 1
+            sl_pips = to_pips(abs(trade["entry"] - sl), sym)
+            daily_stats["pips"] -= sl_pips
             continue 
             
         trades_to_keep.append(trade)
         
     active_trades = trades_to_keep
 
+def send_daily_report():
+    global daily_stats, last_report_day
+    today = datetime.now(BROKER_TZ).date()
+    
+    # Only send once per day at 23:55 SAST
+    now_b = datetime.now(BROKER_TZ)
+    if now_b.hour == 23 and now_b.minute >= 55 and last_report_day != today:
+        total_trades = daily_stats["wins"] + daily_stats["losses"]
+        if total_trades > 0:
+            win_rate = (daily_stats["wins"] / total_trades) * 100
+            pips = daily_stats["pips"]
+            
+            report = (
+                f"📊 <b>SWEEP MASTER DAILY REPORT</b>\n"
+                f"🗓️ Date: {today.strftime('%d %b %Y')}\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"✅ Wins: {daily_stats['wins']}\n"
+                f"🛑 Losses: {daily_stats['losses']}\n"
+                f"📈 Total Pips: {pips:+.1f}\n"
+                f"🎯 Win Rate: {win_rate:.0f}%\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🤖 <i>The algorithm never sleeps.</i>"
+            )
+            
+            send(report, is_vip=True)
+            send(report.replace("SWEEP MASTER DAILY REPORT", "FREE CHANNEL SUMMARY") + "\n\n🔒 <i>Want the exact entries? Join VIP.</i>", is_vip=False)
+            
+            # Reset stats for the next day
+            daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
+            last_report_day = today
+
 def bot_loop():
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with Biquote (Fixed Timezone)", flush=True)
+    print("Bot loop started with Daily Reports", flush=True)
     
     while True:
         try:
@@ -242,6 +279,7 @@ def bot_loop():
             batch_1m = get_batch_data("1m")
             
             check_active_trades(batch_1m)
+            send_daily_report() # Checks if it's time to send the report
             
             for sym in PAIRS.keys():
                 try:
@@ -262,7 +300,7 @@ def bot_loop():
                             direction, entry, sl, tp1, tp2, c_time = s1
                             send(format_vip_signal(sym, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
                             send(format_free_teaser(sym, direction), is_vip=False)
-                            active_trades.append({"sym": sym, "direction": direction.split()[0], "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
+                            active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
                     
                     s2 = check_s2(sym, df1, prev)
                     if s2:
@@ -272,7 +310,7 @@ def bot_loop():
                             direction, entry, sl, tp1, tp2, c_time = s2
                             send(format_vip_signal(sym, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
                             send(format_free_teaser(sym, direction), is_vip=False)
-                            active_trades.append({"sym": sym, "direction": direction.split()[0], "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
+                            active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
 
                 except Exception as e:
                     print(f"Pair err {sym}: {e}", flush=True)
