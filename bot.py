@@ -27,21 +27,24 @@ print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)}", flush=True
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
-# --- THE 6 MASTER PAIRS ---
+# --- THE 7 MASTER PAIRS ---
 PAIRS = {
     "EURUSD": "EURUSD",
     "GBPUSD": "GBPUSD",
     "USDJPY": "USDJPY",
     "XAUUSD": "XAUUSD",
     "GBPJPY": "GBPJPY",
-    "AUDUSD": "AUDUSD"
+    "AUDUSD": "AUDUSD",
+    "NAS100": "NAS100" # <-- The New Addition
 }
 
 PIP_SIZE = {"EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001, 
-            "USDJPY": 0.01, "GBPJPY": 0.01, "XAUUSD": 0.1}
+            "USDJPY": 0.01, "GBPJPY": 0.01, "XAUUSD": 0.1,
+            "NAS100": 1.0} # NAS100 is measured in points
 
 MIN_RANGE_PIPS = {"EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
-                  "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 80}
+                  "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 80,
+                  "NAS100": 30} # NAS100 needs at least a 30 point range
 
 MIN_SL_PIPS = 3.0
 sent = {}
@@ -69,6 +72,7 @@ def send(msg, is_vip=True):
 def fmt_price(sym, v):
     if sym in ["GBPJPY", "USDJPY", "EURJPY"]: return f"{v:.3f}"
     if sym == "XAUUSD": return f"{v:.2f}"
+    if sym == "NAS100": return f"{v:.1f}" # NAS100 format
     return f"{v:.5f}"
 
 def format_vip_signal(sym, direction, entry, sl, tp1, tp2, candle_time):
@@ -78,14 +82,16 @@ def format_vip_signal(sym, direction, entry, sl, tp1, tp2, candle_time):
     time_str = candle_time.strftime('%H:%M') if hasattr(candle_time, 'strftime') else str(candle_time)
     dir_emoji = "🟢" if "BUY" in direction else "🔴"
     
+    unit = "points" if sym == "NAS100" else "pips"
+    
     return (
         f"🚨 <b>{sym} | {direction} {dir_emoji}</b>\n"
         f"💎 <b>VIP Premium Setup</b>\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"➡️ <b>Entry:</b> <code>{fmt_price(sym, entry)}</code>\n"
-        f"🛑 <b>SL:</b> <code>{fmt_price(sym, sl)}</code> ({sl_p:.1f} pips)\n"
-        f"🎯 <b>TP1:</b> <code>{fmt_price(sym, tp1)}</code> ({tp1_p:.1f} pips)\n"
-        f"🎯 <b>TP2:</b> <code>{fmt_price(sym, tp2)}</code> ({tp2_p:.1f} pips)\n"
+        f"🛑 <b>SL:</b> <code>{fmt_price(sym, sl)}</code> ({sl_p:.1f} {unit})\n"
+        f"🎯 <b>TP1:</b> <code>{fmt_price(sym, tp1)}</code> ({tp1_p:.1f} {unit})\n"
+        f"🎯 <b>TP2:</b> <code>{fmt_price(sym, tp2)}</code> ({tp2_p:.1f} {unit})\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🕒 <b>Time:</b> {time_str} SAST\n\n"
         f"⚠️ <i>Manage your risk. Not financial advice.</i>"
@@ -100,15 +106,12 @@ def format_free_teaser(sym, direction):
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
 
-# --- HELPER: CALCULATE 200 EMA ---
 def calculate_ema(df, period=200):
     if df is None or len(df) < period:
         return None
-    # Calculate EMA on the close price
     df['ema'] = df['c'].ewm(span=period, adjust=False).mean()
     return float(df.iloc[-1]['ema'])
 
-# --- BATCH API INTEGRATION (With EMA) ---
 def get_batch_data(interval):
     interval_map = {"5m": "5m", "1m": "1m", "1h": "1h"}
     bq_interval = interval_map.get(interval, interval)
@@ -116,7 +119,7 @@ def get_batch_data(interval):
     result_dict = {}
     for sym, ticker in PAIRS.items():
         try:
-            bars = bq.ohlc(ticker, interval=bq_interval, limit=250) # Need 250 candles for 200 EMA
+            bars = bq.ohlc(ticker, interval=bq_interval, limit=250) 
             if not bars: continue
                 
             df = pd.DataFrame(bars)
@@ -151,7 +154,6 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- UPDATED S1 WITH EMA FILTER ---
 def check_s1(sym, df5, prev, ema_trend):
     if prev is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -166,26 +168,19 @@ def check_s1(sym, df5, prev, ema_trend):
     c_high, c_low, c_open, c_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
     if current_5m["broker"].minute > 45: return None
 
-    # BUY SIGNAL
     if c_low < pl and c_close > pl and c_close > c_open:
-        # Trend Filter: Only buy if price is above the 200 EMA
         if ema_trend and c_close < ema_trend: return None
-        
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
-    # SELL SIGNAL
     if c_high > ph and c_close < ph and c_close < c_open:
-        # Trend Filter: Only sell if price is below the 200 EMA
         if ema_trend and c_close > ema_trend: return None
-        
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
     return None
 
-# --- UPDATED S2 WITH EMA FILTER ---
 def check_s2(sym, df1, prev, ema_trend):
     if prev is None or df1 is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -205,22 +200,16 @@ def check_s2(sym, df1, prev, ema_trend):
     c_high, c_low, c_open, c_close = float(current_1m["h"]), float(current_1m["l"]), float(current_1m["o"]), float(current_1m["c"])
     if current_1m["broker"].minute > 55: return None
 
-    # SELL SIGNAL
     recent_high = recent_1m["h"].max()
     if recent_high >= (ph - tolerance) and c_close < neckline_sell and c_open > neckline_sell and c_close < c_open:
-        # Trend Filter: Only sell if price is below the 200 EMA
         if ema_trend and c_close > ema_trend: return None
-        
         entry = c_close; sl = recent_high + (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_1m["broker"])
 
-    # BUY SIGNAL
     recent_low = recent_1m["l"].min()
     if recent_low <= (pl + tolerance) and c_close > neckline_buy and c_open < neckline_buy and c_close > c_open:
-        # Trend Filter: Only buy if price is above the 200 EMA
         if ema_trend and c_close < ema_trend: return None
-        
         entry = c_close; sl = recent_low - (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
@@ -283,7 +272,7 @@ def send_daily_report():
                 f"━━━━━━━━━━━━━━━━━━\n"
                 f"✅ Wins: {daily_stats['wins']}\n"
                 f"🛑 Losses: {daily_stats['losses']}\n"
-                f"📈 Total Pips: {pips:+.1f}\n"
+                f"📈 Total Pips/Points: {pips:+.1f}\n"
                 f"🎯 Win Rate: {win_rate:.0f}%\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
                 f"🤖 <i>The algorithm never sleeps.</i>"
@@ -296,30 +285,40 @@ def send_daily_report():
             last_report_day = today
 
 def bot_loop():
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD, GBPJPY, AUDUSD\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD, GBPJPY, AUDUSD, NAS100\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with EMA & Session Filters", flush=True)
+    print("Bot loop started with 7 Pairs & Custom NAS100 Filters", flush=True)
     
     while True:
         try:
             now_b = datetime.now(BROKER_TZ)
-            # --- SESSION FILTER: Only scan between 08:00 and 18:00 SAST ---
-            if now_b.hour < 8 or now_b.hour >= 18:
-                time.sleep(60) # Sleep for 1 minute and check again
+            
+            # --- SESSION FILTERS ---
+            is_forex_time = 8 <= now_b.hour < 18
+            is_nas_time = 16 <= now_b.hour < 22
+            
+            if not is_forex_time and not is_nas_time:
+                time.sleep(60)
                 continue
             
             batch_5m = get_batch_data("5m")
             time.sleep(1) 
             batch_1m = get_batch_data("1m")
             time.sleep(1)
-            batch_1h = get_batch_data("1h") # Fetch 1H data for the 200 EMA
+            batch_1h = get_batch_data("1h") 
             
             check_active_trades(batch_1m)
             send_daily_report()
             
             for sym in PAIRS.keys():
                 try:
+                    # --- PAIR SPECIFIC SESSION CHECK ---
+                    if sym == "NAS100":
+                        if not is_nas_time: continue # Skip NAS100 if it's not NY session
+                    else:
+                        if not is_forex_time: continue # Skip Forex if it's after 18:00
+
                     data_5m = batch_5m.get(sym)
                     data_1m = batch_1m.get(sym)
                     data_1h = batch_1h.get(sym)
@@ -328,7 +327,7 @@ def bot_loop():
                     
                     df5 = data_5m["df"]
                     df1 = data_1m["df"]
-                    ema_trend = data_1h["ema"] # The 1H 200 EMA
+                    ema_trend = data_1h["ema"]
                     
                     prev = get_just_closed_h1(df5)
                     if prev is None: continue
