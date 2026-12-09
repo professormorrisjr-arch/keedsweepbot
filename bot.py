@@ -284,6 +284,7 @@ def send_daily_report():
             daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
             last_report_day = today
 
+# --- THE BULLETPROOF COMMAND LISTENER ---
 def check_telegram_commands():
     global last_update_id
     if not TOKEN: return
@@ -296,15 +297,16 @@ def check_telegram_commands():
             for update in data["result"]:
                 last_update_id = update["update_id"] + 1 
                 
-                if "message" in update and "text" in update["message"]:
-                    text = update["message"]["text"].lower().strip()
-                    chat_id = str(update["message"]["chat"]["id"])
-                    chat_username = str(update["message"]["chat"].get("username", ""))
+                # Look for channel posts or messages
+                msg = update.get("message") or update.get("channel_post")
+                
+                if msg and "text" in msg:
+                    text = msg["text"].lower().strip()
                     
-                    is_vip = (chat_id == str(VIP_CHAT_ID)) or (chat_username.lower() == str(VIP_CHAT_ID).replace("@", "").lower())
-                    
-                    if text == "/report" and is_vip:
+                    if text == "/report":
+                        print("✅ /report command received! Sending report...", flush=True)
                         force_daily_report()
+                        
     except Exception:
         pass 
 
@@ -336,7 +338,7 @@ def bot_loop():
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD, GBPJPY, AUDUSD, NAS100\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with 7 Pairs, EMA, & /report command", flush=True)
+    print("Bot loop started. Listening for /report", flush=True)
     
     while True:
         try:
