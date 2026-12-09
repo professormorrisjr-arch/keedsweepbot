@@ -35,16 +35,16 @@ PAIRS = {
     "XAUUSD": "XAUUSD",
     "GBPJPY": "GBPJPY",
     "AUDUSD": "AUDUSD",
-    "NAS100": "NAS100" # <-- The New Addition
+    "NAS100": "NAS100" 
 }
 
 PIP_SIZE = {"EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001, 
             "USDJPY": 0.01, "GBPJPY": 0.01, "XAUUSD": 0.1,
-            "NAS100": 1.0} # NAS100 is measured in points
+            "NAS100": 1.0} 
 
 MIN_RANGE_PIPS = {"EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
                   "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 80,
-                  "NAS100": 30} # NAS100 needs at least a 30 point range
+                  "NAS100": 30} 
 
 MIN_SL_PIPS = 3.0
 sent = {}
@@ -53,6 +53,7 @@ active_trades = []
 # --- DAILY STATS TRACKER ---
 daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
 last_report_day = None
+last_update_id = 0 
 
 bq = Biquote()
 
@@ -72,7 +73,7 @@ def send(msg, is_vip=True):
 def fmt_price(sym, v):
     if sym in ["GBPJPY", "USDJPY", "EURJPY"]: return f"{v:.3f}"
     if sym == "XAUUSD": return f"{v:.2f}"
-    if sym == "NAS100": return f"{v:.1f}" # NAS100 format
+    if sym == "NAS100": return f"{v:.1f}"
     return f"{v:.5f}"
 
 def format_vip_signal(sym, direction, entry, sl, tp1, tp2, candle_time):
@@ -81,7 +82,6 @@ def format_vip_signal(sym, direction, entry, sl, tp1, tp2, candle_time):
     tp2_p = to_pips(tp2 - entry, sym)
     time_str = candle_time.strftime('%H:%M') if hasattr(candle_time, 'strftime') else str(candle_time)
     dir_emoji = "🟢" if "BUY" in direction else "🔴"
-    
     unit = "points" if sym == "NAS100" else "pips"
     
     return (
@@ -284,22 +284,70 @@ def send_daily_report():
             daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
             last_report_day = today
 
+def check_telegram_commands():
+    global last_update_id
+    if not TOKEN: return
+    try:
+        url = f"https://api.telegram.org/bot{TOKEN}/getUpdates?offset={last_update_id}"
+        r = requests.get(url, timeout=10)
+        data = r.json()
+        
+        if data.get("ok") and data.get("result"):
+            for update in data["result"]:
+                last_update_id = update["update_id"] + 1 
+                
+                if "message" in update and "text" in update["message"]:
+                    text = update["message"]["text"].lower().strip()
+                    chat_id = str(update["message"]["chat"]["id"])
+                    chat_username = str(update["message"]["chat"].get("username", ""))
+                    
+                    is_vip = (chat_id == str(VIP_CHAT_ID)) or (chat_username.lower() == str(VIP_CHAT_ID).replace("@", "").lower())
+                    
+                    if text == "/report" and is_vip:
+                        force_daily_report()
+    except Exception:
+        pass 
+
+def force_daily_report():
+    today = datetime.now(BROKER_TZ).date()
+    total_trades = daily_stats["wins"] + daily_stats["losses"]
+    
+    if total_trades > 0:
+        win_rate = (daily_stats["wins"] / total_trades) * 100
+        pips = daily_stats["pips"]
+    else:
+        win_rate = 0
+        pips = 0.0
+
+    report = (
+        f"📊 <b>SWEEP MASTER LIVE REPORT</b>\n"
+        f"🗓️ Date: {today.strftime('%d %b %Y')}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"✅ Wins: {daily_stats['wins']}\n"
+        f"🛑 Losses: {daily_stats['losses']}\n"
+        f"📈 Total Pips/Points: {pips:+.1f}\n"
+        f"🎯 Win Rate: {win_rate:.0f}%\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🤖 <i>Report generated on demand.</i>"
+    )
+    send(report, is_vip=True)
+
 def bot_loop():
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD, GBPJPY, AUDUSD, NAS100\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with 7 Pairs & Custom NAS100 Filters", flush=True)
+    print("Bot loop started with 7 Pairs, EMA, & /report command", flush=True)
     
     while True:
         try:
-            now_b = datetime.now(BROKER_TZ)
+            check_telegram_commands() 
             
-            # --- SESSION FILTERS ---
+            now_b = datetime.now(BROKER_TZ)
             is_forex_time = 8 <= now_b.hour < 18
             is_nas_time = 16 <= now_b.hour < 22
             
             if not is_forex_time and not is_nas_time:
-                time.sleep(60)
+                time.sleep(10)
                 continue
             
             batch_5m = get_batch_data("5m")
@@ -313,11 +361,10 @@ def bot_loop():
             
             for sym in PAIRS.keys():
                 try:
-                    # --- PAIR SPECIFIC SESSION CHECK ---
                     if sym == "NAS100":
-                        if not is_nas_time: continue # Skip NAS100 if it's not NY session
+                        if not is_nas_time: continue 
                     else:
-                        if not is_forex_time: continue # Skip Forex if it's after 18:00
+                        if not is_forex_time: continue 
 
                     data_5m = batch_5m.get(sym)
                     data_1m = batch_1m.get(sym)
