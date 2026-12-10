@@ -27,7 +27,7 @@ print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)}", flush=True
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
-# --- THE 7 MASTER PAIRS ---
+# --- THE 10 MASTER PAIRS ---
 PAIRS = {
     "EURUSD": "EURUSD",
     "GBPUSD": "GBPUSD",
@@ -35,14 +35,17 @@ PAIRS = {
     "XAUUSD": "XAUUSD",
     "GBPJPY": "GBPJPY",
     "AUDUSD": "AUDUSD",
+    "NZDUSD": "NZDUSD",
+    "USDCAD": "USDCAD",
+    "USDCHF": "USDCHF",
     "NAS100": "NAS100" 
 }
 
-PIP_SIZE = {"EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001, 
+PIP_SIZE = {"EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001, "NZDUSD": 0.0001, "USDCAD": 0.0001, "USDCHF": 0.0001,
             "USDJPY": 0.01, "GBPJPY": 0.01, "XAUUSD": 0.1,
             "NAS100": 1.0} 
 
-MIN_RANGE_PIPS = {"EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
+MIN_RANGE_PIPS = {"EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8, "NZDUSD": 8, "USDCAD": 8, "USDCHF": 8,
                   "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 80,
                   "NAS100": 30} 
 
@@ -154,6 +157,7 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
+# --- S1: FIRST TOUCH ONLY ---
 def check_s1(sym, df5, prev, ema_trend):
     if prev is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -163,24 +167,40 @@ def check_s1(sym, df5, prev, ema_trend):
     hour_start = now_b.replace(minute=0, second=0, microsecond=0)
     df = df5[(df5["broker"] >= hour_start) & (df5["broker"] + pd.Timedelta(minutes=5) <= now_b)].copy()
     if df.empty: return None
+    if len(df) < 2: return None
     
     current_5m = df.iloc[-1]
-    c_high, c_low, c_open, c_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
+    past_5m = df.iloc[:-1]
+    
+    c_high = float(current_5m["h"])
+    c_low = float(current_5m["l"])
+    c_open = float(current_5m["o"])
+    c_close = float(current_5m["c"])
+    
     if current_5m["broker"].minute > 45: return None
 
+    already_touched_low = (past_5m["l"] <= pl).any()
+    already_touched_high = (past_5m["h"] >= ph).any()
+
     if c_low < pl and c_close > pl and c_close > c_open:
+        if already_touched_low: return None 
         if ema_trend and c_close < ema_trend: return None
+        
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
     if c_high > ph and c_close < ph and c_close < c_open:
+        if already_touched_high: return None 
         if ema_trend and c_close > ema_trend: return None
+        
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
+        
     return None
 
+# --- S2: FIRST TOUCH ONLY ---
 def check_s2(sym, df1, prev, ema_trend):
     if prev is None or df1 is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -188,28 +208,43 @@ def check_s2(sym, df1, prev, ema_trend):
     tolerance = 2 * PIP_SIZE[sym]
     
     now_b = datetime.now(BROKER_TZ)
-    df1 = df1[df1["broker"] + pd.Timedelta(minutes=1) <= now_b].copy()
-    if len(df1) < 15: return None
+    hour_start = now_b.replace(minute=0, second=0, microsecond=0)
+    
+    # Get all 1m candles for THIS hour
+    df_hour = df1[(df1["broker"] >= hour_start) & (df1["broker"] + pd.Timedelta(minutes=1) <= now_b)].copy()
+    if len(df_hour) < 5: return None # Need at least 5 candles in the hour
 
-    recent_1m = df1.tail(20)
+    current_1m = df_hour.iloc[-1]
+    past_1m = df_hour.iloc[:-1] 
+    
+    c_high, c_low, c_open, c_close = float(current_1m["h"]), float(current_1m["l"]), float(current_1m["o"]), float(current_1m["c"])
+    
+    if current_1m["broker"].minute > 55: return None
+
+    # Check if any previous 1m candle in this hour already touched the level
+    already_touched_low = (past_1m["l"] <= (pl + tolerance)).any()
+    already_touched_high = (past_1m["h"] >= (ph - tolerance)).any()
+
+    # Structure for neckline
+    recent_1m = df_hour.tail(20)
     structure = recent_1m.iloc[:-1] 
     neckline_sell = float(structure["l"].min())
     neckline_buy = float(structure["h"].max())
 
-    current_1m = df1.iloc[-1]
-    c_high, c_low, c_open, c_close = float(current_1m["h"]), float(current_1m["l"]), float(current_1m["o"]), float(current_1m["c"])
-    if current_1m["broker"].minute > 55: return None
-
     recent_high = recent_1m["h"].max()
     if recent_high >= (ph - tolerance) and c_close < neckline_sell and c_open > neckline_sell and c_close < c_open:
+        if already_touched_high: return None # First touch rule
         if ema_trend and c_close > ema_trend: return None
+        
         entry = c_close; sl = recent_high + (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_1m["broker"])
 
     recent_low = recent_1m["l"].min()
     if recent_low <= (pl + tolerance) and c_close > neckline_buy and c_open < neckline_buy and c_close > c_open:
+        if already_touched_low: return None # First touch rule
         if ema_trend and c_close < ema_trend: return None
+        
         entry = c_close; sl = recent_low - (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
@@ -284,7 +319,6 @@ def send_daily_report():
             daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
             last_report_day = today
 
-# --- THE BULLETPROOF COMMAND LISTENER ---
 def check_telegram_commands():
     global last_update_id
     if not TOKEN: return
@@ -297,7 +331,6 @@ def check_telegram_commands():
             for update in data["result"]:
                 last_update_id = update["update_id"] + 1 
                 
-                # Look for channel posts or messages
                 msg = update.get("message") or update.get("channel_post")
                 
                 if msg and "text" in msg:
@@ -335,10 +368,10 @@ def force_daily_report():
     send(report, is_vip=True)
 
 def bot_loop():
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> EURUSD, GBPUSD, USDJPY, XAUUSD, GBPJPY, AUDUSD, NAS100\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 10 Majors & Indices\n⚡ <b>First Touch Sweeps Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started. Listening for /report", flush=True)
+    print("Bot loop started with 10 Pairs & First Touch Logic (S1 & S2)", flush=True)
     
     while True:
         try:
