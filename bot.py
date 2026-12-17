@@ -27,36 +27,29 @@ print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)}", flush=True
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
-# --- THE 15 MASTER PAIRS ---
+# --- THE 9 MASTER PAIRS ---
 PAIRS = {
     "EURUSD": "EURUSD",
     "GBPUSD": "GBPUSD",
     "USDJPY": "USDJPY",
     "AUDUSD": "AUDUSD",
-    "NZDUSD": "NZDUSD",
-    "USDCAD": "USDCAD",
-    "USDCHF": "USDCHF",
     "GBPJPY": "GBPJPY",
-    "EURJPY": "EURJPY",
-    "EURGBP": "EURGBP",
     "XAUUSD": "XAUUSD",
     "NAS100": "NAS100",
-    "US30": "US30",
-    "BTCUSD": "BTCUSD"
+    "US30": "US30",     # Added
+    "BTCUSD": "BTCUSD"  # Added
 }
 
 PIP_SIZE = {
-    "EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001, "NZDUSD": 0.0001, 
-    "USDCAD": 0.0001, "USDCHF": 0.0001, "EURGBP": 0.0001,
-    "USDJPY": 0.01, "GBPJPY": 0.01, "EURJPY": 0.01,
+    "EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001,
+    "USDJPY": 0.01, "GBPJPY": 0.01,
     "XAUUSD": 0.1,
     "NAS100": 1.0, "US30": 1.0, "BTCUSD": 1.0
 }
 
 MIN_RANGE_PIPS = {
-    "EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8, "NZDUSD": 8,
-    "USDCAD": 8, "USDCHF": 8, "EURGBP": 8,
-    "USDJPY": 8, "GBPJPY": 15, "EURJPY": 10,
+    "EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
+    "USDJPY": 8, "GBPJPY": 15,
     "XAUUSD": 80,
     "NAS100": 30, "US30": 40, "BTCUSD": 200
 }
@@ -65,7 +58,6 @@ MIN_SL_PIPS = 3.0
 sent = {}
 active_trades = [] 
 
-# --- DAILY STATS TRACKER ---
 daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
 last_report_day = None
 last_update_id = 0 
@@ -121,13 +113,10 @@ def format_free_teaser(sym, direction):
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
 
-# --- DUAL EMA CALCULATION (50 & 200) ---
-def calculate_emas(df):
-    if df is None or len(df) < 200:
-        return None, None
-    df['ema_50'] = df['c'].ewm(span=50, adjust=False).mean()
-    df['ema_200'] = df['c'].ewm(span=200, adjust=False).mean()
-    return float(df.iloc[-1]['ema_50']), float(df.iloc[-1]['ema_200'])
+def calculate_ema(df, period=200):
+    if df is None or len(df) < period: return None
+    df['ema'] = df['c'].ewm(span=period, adjust=False).mean()
+    return float(df.iloc[-1]['ema'])
 
 def get_batch_data(interval):
     interval_map = {"5m": "5m", "1m": "1m", "1h": "1h"}
@@ -156,11 +145,8 @@ def get_batch_data(interval):
             for col in ["o", "h", "l", "c"]:
                 df[col] = df[col].astype(float)
                 
-            ema_50, ema_200 = (None, None)
-            if interval == "1h":
-                ema_50, ema_200 = calculate_emas(df)
-                
-            result_dict[sym] = {"df": df[["broker", "o", "h", "l", "c"]], "ema_50": ema_50, "ema_200": ema_200}
+            ema_val = calculate_ema(df, 200) if interval == "1h" else None
+            result_dict[sym] = {"df": df[["broker", "o", "h", "l", "c"]], "ema": ema_val}
             
         except Exception as e:
             print(f"Biquote error {sym}: {e}", flush=True)
@@ -174,19 +160,8 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- NEW DUAL EMA CHECK ---
-def check_trend(sym, c_close, ema_50, ema_200):
-    if not ema_50 or not ema_200: return None
-    # Bullish Trend: Price > 50 > 200
-    if c_close > ema_50 and ema_50 > ema_200:
-        return "BULLISH"
-    # Bearish Trend: Price < 50 < 200
-    if c_close < ema_50 and ema_50 < ema_200:
-        return "BEARISH"
-    return "CHOP" # Tangled or mixed
-
-# --- S1: FIRST TOUCH ONLY ---
-def check_s1(sym, df5, prev, ema_50, ema_200):
+# --- S1: FIRST TOUCH (200 EMA only) ---
+def check_s1(sym, df5, prev, ema_200):
     if prev is None: return None
     ph, pl = prev["high"], prev["low"]
     if to_pips(ph - pl, sym) < MIN_RANGE_PIPS[sym]: return None
@@ -194,43 +169,36 @@ def check_s1(sym, df5, prev, ema_50, ema_200):
     now_b = datetime.now(BROKER_TZ)
     hour_start = now_b.replace(minute=0, second=0, microsecond=0)
     df = df5[(df5["broker"] >= hour_start) & (df5["broker"] + pd.Timedelta(minutes=5) <= now_b)].copy()
-    if df.empty: return None
-    if len(df) < 2: return None
+    if df.empty or len(df) < 2: return None
     
     current_5m = df.iloc[-1]
     past_5m = df.iloc[:-1]
     
     c_high, c_low, c_open, c_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
-    
     if current_5m["broker"].minute > 45: return None
 
     already_touched_low = (past_5m["l"] <= pl).any()
     already_touched_high = (past_5m["h"] >= ph).any()
 
-    trend = check_trend(sym, c_close, ema_50, ema_200)
-    if trend == "CHOP": return None # Block choppy markets
-
     if c_low < pl and c_close > pl and c_close > c_open:
         if already_touched_low: return None 
-        if trend != "BULLISH": return None # Must be strong bullish
-        
+        if ema_200 and c_close < ema_200: return None
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
     if c_high > ph and c_close < ph and c_close < c_open:
         if already_touched_high: return None 
-        if trend != "BEARISH": return None # Must be strong bearish
-        
+        if ema_200 and c_close > ema_200: return None
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
         
     return None
 
-# --- S2: FIRST TOUCH + FVG + DUAL EMA ---
-def check_s2(sym, df1, prev, ema_50, ema_200):
-    if prev is None or df1 is None: return None
+# --- S2: QUASIMODO (QM) ON 5M + 1M CONFIRMATION ---
+def check_s2(sym, df5, df1, prev, ema_200):
+    if prev is None or df5 is None or df1 is None: return None
     ph, pl = prev["high"], prev["low"]
     mid = (ph + pl) / 2
     tolerance = 2 * PIP_SIZE[sym]
@@ -238,55 +206,52 @@ def check_s2(sym, df1, prev, ema_50, ema_200):
     now_b = datetime.now(BROKER_TZ)
     hour_start = now_b.replace(minute=0, second=0, microsecond=0)
     
-    df_hour = df1[(df1["broker"] >= hour_start) & (df1["broker"] + pd.Timedelta(minutes=1) <= now_b)].copy()
-    if len(df_hour) < 5: return None 
+    df5_hour = df5[(df5["broker"] >= hour_start) & (df5["broker"] + pd.Timedelta(minutes=5) <= now_b)].copy()
+    if len(df5_hour) < 3: return None
 
-    current_1m = df_hour.iloc[-1]
-    past_1m = df_hour.iloc[:-1] 
+    already_touched_low = (df5_hour["l"] <= (pl + tolerance)).any()
+    already_touched_high = (df5_hour["h"] >= (ph - tolerance)).any()
+
+    recent_5m = df5_hour.tail(15)
+    if len(recent_5m) < 5: return None
     
-    c_high, c_low, c_open, c_close = float(current_1m["h"]), float(current_1m["l"]), float(current_1m["o"]), float(current_1m["c"])
+    swing_high = float(recent_5m["h"].max())
+    swing_low = float(recent_5m["l"].min())
     
-    if current_1m["broker"].minute > 55: return None
+    current_5m = df5_hour.iloc[-1]
+    c5_high, c5_low, c5_open, c5_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
 
-    already_touched_low = (past_1m["l"] <= (pl + tolerance)).any()
-    already_touched_high = (past_1m["h"] >= (ph - tolerance)).any()
+    df1_hour = df1[(df1["broker"] >= hour_start) & (df1["broker"] + pd.Timedelta(minutes=1) <= now_b)].copy()
+    if len(df1_hour) < 3: return None
+    current_1m = df1_hour.iloc[-1]
+    c1_high, c1_low, c1_open, c1_close = float(current_1m["h"]), float(current_1m["l"]), float(current_1m["o"]), float(current_1m["c"])
 
-    recent_1m = df_hour.tail(20)
-    structure = recent_1m.iloc[:-1] 
-    neckline_sell = float(structure["l"].min())
-    neckline_buy = float(structure["h"].max())
+    # QM BUY
+    if not already_touched_low and c5_low < pl and c1_close > pl:
+        if c5_close > swing_high * 0.999:
+            qm_level = swing_high
+            if c1_close > qm_level and c1_close > c1_open:
+                if ema_200 and c1_close < ema_200: return None
+                entry = c1_close
+                sl = c5_low - (2 * PIP_SIZE[sym])
+                tp1 = mid
+                tp2 = ph
+                if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
+                return ("BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
 
-    # FVG Check (3 candles)
-    c1 = df_hour.iloc[-3]
-    c2 = df_hour.iloc[-2]
-    c3 = df_hour.iloc[-1]
-    fvg_sell = float(c1["l"]) > float(c3["h"])
-    fvg_buy = float(c1["h"]) < float(c3["l"])
+    # QM SELL
+    if not already_touched_high and c5_high > ph and c1_close < ph:
+        if c5_close < swing_low * 1.001:
+            qm_level = swing_low
+            if c1_close < qm_level and c1_close < c1_open:
+                if ema_200 and c1_close > ema_200: return None
+                entry = c1_close
+                sl = c5_high + (2 * PIP_SIZE[sym])
+                tp1 = mid
+                tp2 = pl
+                if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
+                return ("SELL 🔴", entry, sl, tp1, tp2, current_1m["broker"])
 
-    trend = check_trend(sym, c_close, ema_50, ema_200)
-    if trend == "CHOP": return None
-
-    # SELL SIGNAL
-    recent_high = recent_1m["h"].max()
-    if recent_high >= (ph - tolerance) and c_close < neckline_sell and c_open > neckline_sell and c_close < c_open:
-        if already_touched_high: return None
-        if not fvg_sell: return None
-        if trend != "BEARISH": return None
-        
-        entry = c_close; sl = recent_high + (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = pl
-        if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
-        return ("SELL 🔴", entry, sl, tp1, tp2, current_1m["broker"])
-
-    # BUY SIGNAL
-    recent_low = recent_1m["l"].min()
-    if recent_low <= (pl + tolerance) and c_close > neckline_buy and c_open < neckline_buy and c_close > c_open:
-        if already_touched_low: return None 
-        if not fvg_buy: return None
-        if trend != "BULLISH": return None
-        
-        entry = c_close; sl = recent_low - (2 * PIP_SIZE[sym]); tp1 = mid; tp2 = ph
-        if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
-        return ("BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
     return None
 
 def check_active_trades(batch_1m):
@@ -407,10 +372,10 @@ def force_daily_report():
     send(report, is_vip=True)
 
 def bot_loop():
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 14 Majors, Crosses, Gold, Indices & BTC\n⚡ <b>Dual EMA + FVG + First Touch</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs (7 Forex/Gold + NAS100, US30, BTCUSD)\n⚡ <b>First Touch + Quasimodo (QM)</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with 14 Pairs, Dual EMA, & FVG", flush=True)
+    print("Bot loop started with 9 Pairs, First Touch S1, & Quasimodo S2", flush=True)
     
     while True:
         try:
@@ -420,7 +385,7 @@ def bot_loop():
             
             is_forex_time = 8 <= now_b.hour < 18
             is_nas_time = 16 <= now_b.hour < 22
-            is_btc_time = True 
+            is_btc_time = True
             
             if not is_forex_time and not is_nas_time and not is_btc_time:
                 time.sleep(10)
@@ -449,15 +414,14 @@ def bot_loop():
                     
                     df5 = data_5m["df"]
                     df1 = data_1m["df"]
-                    ema_50 = data_1h["ema_50"]
-                    ema_200 = data_1h["ema_200"]
+                    ema_200 = data_1h["ema"]
                     
                     prev = get_just_closed_h1(df5)
                     if prev is None: continue
                     
                     key_base = f"{sym}_{prev['time']}"
                     
-                    s1 = check_s1(sym, df5, prev, ema_50, ema_200)
+                    s1 = check_s1(sym, df5, prev, ema_200)
                     if s1:
                         key = key_base + "_S1_" + s1[0]
                         if key not in sent:
@@ -467,7 +431,7 @@ def bot_loop():
                             send(format_free_teaser(sym, direction), is_vip=False)
                             active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
                     
-                    s2 = check_s2(sym, df1, prev, ema_50, ema_200)
+                    s2 = check_s2(sym, df5, df1, prev, ema_200)
                     if s2:
                         key = key_base + "_S2_" + s2[0]
                         if key not in sent:
