@@ -27,7 +27,6 @@ print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)}", flush=True
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
-# --- THE 9 MASTER PAIRS ---
 PAIRS = {
     "EURUSD": "EURUSD",
     "GBPUSD": "GBPUSD",
@@ -36,8 +35,8 @@ PAIRS = {
     "GBPJPY": "GBPJPY",
     "XAUUSD": "XAUUSD",
     "NAS100": "NAS100",
-    "US30": "US30",     # Added
-    "BTCUSD": "BTCUSD"  # Added
+    "US30": "US30",
+    "BTCUSD": "BTCUSD"
 }
 
 PIP_SIZE = {
@@ -160,9 +159,9 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- S1: FIRST TOUCH (200 EMA only) ---
+# --- S1: FIRST TOUCH (200 EMA STRICT) ---
 def check_s1(sym, df5, prev, ema_200):
-    if prev is None: return None
+    if prev is None or ema_200 is None: return None  # FAIL-CLOSED if no EMA
     ph, pl = prev["high"], prev["low"]
     if to_pips(ph - pl, sym) < MIN_RANGE_PIPS[sym]: return None
 
@@ -182,23 +181,23 @@ def check_s1(sym, df5, prev, ema_200):
 
     if c_low < pl and c_close > pl and c_close > c_open:
         if already_touched_low: return None 
-        if ema_200 and c_close < ema_200: return None
+        if c_close < ema_200: return None  # STRICT: must be above EMA
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
     if c_high > ph and c_close < ph and c_close < c_open:
         if already_touched_high: return None 
-        if ema_200 and c_close > ema_200: return None
+        if c_close > ema_200: return None  # STRICT: must be below EMA
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
         
     return None
 
-# --- S2: QUASIMODO (QM) ON 5M + 1M CONFIRMATION ---
+# --- S2: QUASIMODO (QM) ON 5M + 1M CONFIRMATION (200 EMA STRICT) ---
 def check_s2(sym, df5, df1, prev, ema_200):
-    if prev is None or df5 is None or df1 is None: return None
+    if prev is None or df5 is None or df1 is None or ema_200 is None: return None  # FAIL-CLOSED
     ph, pl = prev["high"], prev["low"]
     mid = (ph + pl) / 2
     tolerance = 2 * PIP_SIZE[sym]
@@ -231,7 +230,7 @@ def check_s2(sym, df5, df1, prev, ema_200):
         if c5_close > swing_high * 0.999:
             qm_level = swing_high
             if c1_close > qm_level and c1_close > c1_open:
-                if ema_200 and c1_close < ema_200: return None
+                if c1_close < ema_200: return None  # STRICT: must be above EMA
                 entry = c1_close
                 sl = c5_low - (2 * PIP_SIZE[sym])
                 tp1 = mid
@@ -244,7 +243,7 @@ def check_s2(sym, df5, df1, prev, ema_200):
         if c5_close < swing_low * 1.001:
             qm_level = swing_low
             if c1_close < qm_level and c1_close < c1_open:
-                if ema_200 and c1_close > ema_200: return None
+                if c1_close > ema_200: return None  # STRICT: must be below EMA
                 entry = c1_close
                 sl = c5_high + (2 * PIP_SIZE[sym])
                 tp1 = mid
@@ -375,7 +374,7 @@ def bot_loop():
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs (7 Forex/Gold + NAS100, US30, BTCUSD)\n⚡ <b>First Touch + Quasimodo (QM)</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with 9 Pairs, First Touch S1, & Quasimodo S2", flush=True)
+    print("Bot loop started with 9 Pairs, First Touch S1, & Quasimodo S2 (Strict EMA)", flush=True)
     
     while True:
         try:
