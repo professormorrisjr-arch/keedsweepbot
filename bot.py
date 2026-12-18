@@ -109,7 +109,7 @@ def format_free_teaser(sym, strategy_name, direction):
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
 
-def calculate_ema(df, period=200):
+def calculate_ema(df, period):
     if df is None or len(df) < period: return None
     df['ema'] = df['c'].ewm(span=period, adjust=False).mean()
     return float(df.iloc[-1]['ema'])
@@ -135,8 +135,9 @@ def get_batch_data(interval):
                 df['broker'] = df['time'].dt.tz_localize('UTC').dt.tz_convert(BROKER_TZ)
             for col in ["o","h","l","c"]:
                 df[col] = df[col].astype(float)
-            ema_val = calculate_ema(df, 200) if interval == "1h" else None
-            result_dict[sym] = {"df": df[["broker","o","h","l","c"]], "ema": ema_val}
+            ema_200 = calculate_ema(df, 200) if interval == "1h" else None
+            ema_50 = calculate_ema(df, 50) if interval == "1h" else None
+            result_dict[sym] = {"df": df[["broker","o","h","l","c"]], "ema_200": ema_200, "ema_50": ema_50}
         except Exception as e:
             print(f"Biquote error {sym}: {e}", flush=True)
     return result_dict
@@ -174,7 +175,7 @@ def check_s1(sym, df5, prev, ema_200):
         return ("5M Sweep (S1)", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
     return None
 
-# --- S2: PURE 5M QUASIMODO (full df5 history, no minute limit) ---
+# --- S2: 5M QUASIMODO ---
 def check_s2(sym, df5, ema_200):
     if df5 is None or len(df5) < 25 or ema_200 is None: return None
     recent = df5.tail(30).copy()
@@ -198,26 +199,27 @@ def check_s2(sym, df5, ema_200):
             return ("5M Quasimodo (S2)", "SELL 🔴", entry, sl, entry-risk, entry-2*risk, current["broker"])
     return None
 
-# --- S3: 1H MACRO QUASIMODO + 5M ENTRY (no minute limit) ---
-def check_s3(sym, df1h, df5, ema_200):
-    if df1h is None or len(df1h) < 60 or df5 is None or ema_200 is None: return None
+# --- S3: 1H MACRO QUASIMODO (50 EMA) ---
+def check_s3(sym, df1h, df5, ema_50):
+    if df1h is None or len(df1h) < 60 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(60).copy()
     structure = zone.iloc[:-10]
     if len(structure) < 20: return None
     major_high = float(structure["h"].max())
     major_low = float(structure["l"].min())
-    recent_h1 = zone.tail(10)
+    if to_pips(major_high - major_low, sym) < MIN_RANGE_PIPS[sym] * 3: return None
+    recent_h1 = zone.tail(20)
     broke_high = (recent_h1["h"] > major_high).any()
     broke_low = (recent_h1["l"] < major_low).any()
     current = df5.iloc[-1]
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
     tol = 5 * PIP_SIZE[sym]
-    if broke_high and c_close > ema_200:
+    if broke_high and c_close > ema_50:
         if abs(c_low - major_high) <= tol and c_close > major_high and c_close > c_open:
             entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
             if to_pips(risk,sym) < MIN_SL_PIPS or to_pips(risk,sym) > 150: return None
             return ("1H Macro Quasimodo (S3)", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"])
-    if broke_low and c_close < ema_200:
+    if broke_low and c_close < ema_50:
         if abs(c_high - major_low) <= tol and c_close < major_low and c_close < c_open:
             entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
             if to_pips(risk,sym) < MIN_SL_PIPS or to_pips(risk,sym) > 150: return None
@@ -309,9 +311,9 @@ def force_daily_report():
 
 def bot_loop():
     global last_heartbeat, sent, last_sent_clear_day
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Strategies:</b> S1 5M Sweep | S2 5M QM | S3 1H Macro QM\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Strategies:</b> S1 5M Sweep | S2 5M QM | S3 1H Macro QM (50 EMA)\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\n🏆 VIP TP hits posted here.\n🔒 <b>Get exact entries:</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", False)
-    print("Bot loop started: S1 Sweep, S2 5M QM, S3 1H Macro QM", flush=True)
+    print("Bot loop started: S1 Sweep, S2 5M QM, S3 1H Macro QM (50 EMA), BTC 24/7", flush=True)
     while True:
         try:
             last_heartbeat = time.time()
@@ -323,8 +325,7 @@ def bot_loop():
                 last_sent_clear_day = today
             is_forex = 8 <= now_b.hour < 18
             is_nas = 16 <= now_b.hour < 22
-            if not is_forex and not is_nas:
-                time.sleep(10); continue
+            # Always run because BTCUSD is 24/7
             batch_5m = get_batch_data("5m"); time.sleep(1)
             batch_1m = get_batch_data("1m"); time.sleep(1)
             batch_1h = get_batch_data("1h")
@@ -333,14 +334,14 @@ def bot_loop():
             for sym in PAIRS.keys():
                 try:
                     if sym in ["NAS100","US30"] and not is_nas: continue
-                    elif sym == "BTCUSD": pass
                     elif sym not in ["NAS100","US30","BTCUSD"] and not is_forex: continue
                     d5 = batch_5m.get(sym); d1 = batch_1m.get(sym); d1h = batch_1h.get(sym)
                     if not d5 or not d1 or not d1h: continue
-                    df5 = d5["df"]; df1 = d1["df"]; df1h = d1h["df"]; ema = d1h["ema"]
+                    df5 = d5["df"]; df1 = d1["df"]; df1h = d1h["df"]
+                    ema_200 = d1h["ema_200"]; ema_50 = d1h["ema_50"]
                     prev = get_just_closed_h1(df5)
                     if prev:
-                        s1 = check_s1(sym, df5, prev, ema)
+                        s1 = check_s1(sym, df5, prev, ema_200)
                         if s1:
                             strat, direction, entry, sl, tp1, tp2, ct = s1
                             key = f"{sym}_{prev['time']}_S1_{direction}"
@@ -349,7 +350,7 @@ def bot_loop():
                                 send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
                                 send(format_free_teaser(sym,strat,direction), False)
                                 active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
-                    s2 = check_s2(sym, df5, ema)
+                    s2 = check_s2(sym, df5, ema_200)
                     if s2:
                         strat, direction, entry, sl, tp1, tp2, ct = s2
                         key = f"{sym}_S2_{ct}_{direction}_{round(sl,5)}"
@@ -358,7 +359,7 @@ def bot_loop():
                             send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
                             send(format_free_teaser(sym,strat,direction), False)
                             active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
-                    s3 = check_s3(sym, df1h, df5, ema)
+                    s3 = check_s3(sym, df1h, df5, ema_50)
                     if s3:
                         strat, direction, entry, sl, tp1, tp2, ct = s3
                         key = f"{sym}_S3_{ct}_{direction}_{round(sl,5)}"
