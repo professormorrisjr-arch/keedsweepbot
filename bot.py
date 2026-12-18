@@ -7,10 +7,16 @@ from biquote import Biquote
 
 app = Flask(__name__)
 
+last_heartbeat = time.time()
+
 @app.route('/')
 def home(): return "KeepSweepBot LIVE"
+
 @app.route('/health')
-def health(): return "OK"
+def health():
+    if time.time() - last_heartbeat > 180:
+        return "STALE", 500
+    return "OK", 200
 
 def run_flask():
     port = int(os.environ.get("PORT", 10000))
@@ -159,9 +165,9 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- S1: FIRST TOUCH (200 EMA STRICT) ---
+# --- S1: RELAXED 5M SWEEP (STRICT EMA) ---
 def check_s1(sym, df5, prev, ema_200):
-    if prev is None or ema_200 is None: return None  # FAIL-CLOSED if no EMA
+    if prev is None or ema_200 is None: return None
     ph, pl = prev["high"], prev["low"]
     if to_pips(ph - pl, sym) < MIN_RANGE_PIPS[sym]: return None
 
@@ -176,28 +182,28 @@ def check_s1(sym, df5, prev, ema_200):
     c_high, c_low, c_open, c_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
     if current_5m["broker"].minute > 45: return None
 
-    already_touched_low = (past_5m["l"] <= pl).any()
-    already_touched_high = (past_5m["h"] >= ph).any()
+    already_closed_outside_low = (past_5m["c"] < pl).any()
+    already_closed_outside_high = (past_5m["c"] > ph).any()
 
-    if c_low < pl and c_close > pl and c_close > c_open:
-        if already_touched_low: return None 
-        if c_close < ema_200: return None  # STRICT: must be above EMA
+    if c_low < pl and c_close > pl:
+        if already_closed_outside_low: return None 
+        if c_close < ema_200: return None
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
         return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
-    if c_high > ph and c_close < ph and c_close < c_open:
-        if already_touched_high: return None 
-        if c_close > ema_200: return None  # STRICT: must be below EMA
+    if c_high > ph and c_close < ph:
+        if already_closed_outside_high: return None 
+        if c_close > ema_200: return None
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
         return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
         
     return None
 
-# --- S2: QUASIMODO (QM) ON 5M + 1M CONFIRMATION (200 EMA STRICT) ---
-def check_s2(sym, df5, df1, prev, ema_200):
-    if prev is None or df5 is None or df1 is None or ema_200 is None: return None  # FAIL-CLOSED
+# --- S2: 5M-ONLY QUASIMODO (QM) ---
+def check_s2(sym, df5, prev, ema_200):
+    if prev is None or df5 is None or ema_200 is None: return None
     ph, pl = prev["high"], prev["low"]
     mid = (ph + pl) / 2
     tolerance = 2 * PIP_SIZE[sym]
@@ -206,7 +212,7 @@ def check_s2(sym, df5, df1, prev, ema_200):
     hour_start = now_b.replace(minute=0, second=0, microsecond=0)
     
     df5_hour = df5[(df5["broker"] >= hour_start) & (df5["broker"] + pd.Timedelta(minutes=5) <= now_b)].copy()
-    if len(df5_hour) < 3: return None
+    if len(df5_hour) < 5: return None
 
     already_touched_low = (df5_hour["l"] <= (pl + tolerance)).any()
     already_touched_high = (df5_hour["h"] >= (ph - tolerance)).any()
@@ -220,36 +226,31 @@ def check_s2(sym, df5, df1, prev, ema_200):
     current_5m = df5_hour.iloc[-1]
     c5_high, c5_low, c5_open, c5_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
 
-    df1_hour = df1[(df1["broker"] >= hour_start) & (df1["broker"] + pd.Timedelta(minutes=1) <= now_b)].copy()
-    if len(df1_hour) < 3: return None
-    current_1m = df1_hour.iloc[-1]
-    c1_high, c1_low, c1_open, c1_close = float(current_1m["h"]), float(current_1m["l"]), float(current_1m["o"]), float(current_1m["c"])
-
     # QM BUY
-    if not already_touched_low and c5_low < pl and c1_close > pl:
-        if c5_close > swing_high * 0.999:
+    if not already_touched_low and c5_low < pl and c5_close > pl:
+        if c5_close > swing_high - tolerance:
             qm_level = swing_high
-            if c1_close > qm_level and c1_close > c1_open:
-                if c1_close < ema_200: return None  # STRICT: must be above EMA
-                entry = c1_close
+            if c5_close > qm_level and c5_close > c5_open:
+                if c5_close < ema_200: return None
+                entry = c5_close
                 sl = c5_low - (2 * PIP_SIZE[sym])
                 tp1 = mid
                 tp2 = ph
                 if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
-                return ("BUY 🟢", entry, sl, tp1, tp2, current_1m["broker"])
+                return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
     # QM SELL
-    if not already_touched_high and c5_high > ph and c1_close < ph:
-        if c5_close < swing_low * 1.001:
+    if not already_touched_high and c5_high > ph and c5_close < ph:
+        if c5_close < swing_low + tolerance:
             qm_level = swing_low
-            if c1_close < qm_level and c1_close < c1_open:
-                if c1_close > ema_200: return None  # STRICT: must be below EMA
-                entry = c1_close
+            if c5_close < qm_level and c5_close < c5_open:
+                if c5_close > ema_200: return None
+                entry = c5_close
                 sl = c5_high + (2 * PIP_SIZE[sym])
                 tp1 = mid
                 tp2 = pl
                 if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
-                return ("SELL 🔴", entry, sl, tp1, tp2, current_1m["broker"])
+                return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
 
     return None
 
@@ -371,13 +372,15 @@ def force_daily_report():
     send(report, is_vip=True)
 
 def bot_loop():
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs (7 Forex/Gold + NAS100, US30, BTCUSD)\n⚡ <b>First Touch + Quasimodo (QM)</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
+    global last_heartbeat
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs (7 Forex/Gold + NAS100, US30, BTCUSD)\n⚡ <b>Relaxed S1 + 5M Quasimodo S2</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with 9 Pairs, First Touch S1, & Quasimodo S2 (Strict EMA)", flush=True)
+    print("Bot loop started with 9 Pairs, Relaxed S1, 5M QM S2, & Watchdog", flush=True)
     
     while True:
         try:
+            last_heartbeat = time.time()
             check_telegram_commands() 
             
             now_b = datetime.now(BROKER_TZ)
@@ -430,7 +433,7 @@ def bot_loop():
                             send(format_free_teaser(sym, direction), is_vip=False)
                             active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
                     
-                    s2 = check_s2(sym, df5, df1, prev, ema_200)
+                    s2 = check_s2(sym, df5, prev, ema_200)
                     if s2:
                         key = key_base + "_S2_" + s2[0]
                         if key not in sent:
