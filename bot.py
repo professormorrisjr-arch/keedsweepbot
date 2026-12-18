@@ -182,14 +182,14 @@ def check_s1(sym, df5, prev, ema_200):
         if c_close < ema_200: return None
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
-        return ("5M Sweep", "BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
+        return ("5M Sweep (S1)", "BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
     if c_high > ph and c_close < ph:
         if already_closed_outside_high: return None 
         if c_close > ema_200: return None
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
-        return ("5M Sweep", "SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
+        return ("5M Sweep (S1)", "SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
         
     return None
 
@@ -210,44 +210,88 @@ def check_s2(sym, df5, ema_200):
     c5_high, c5_low, c5_open, c5_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
     if current_5m["broker"].minute > 55: return None
 
-    # Find the recent swing high/low (excluding the last few candles for structure)
     structure_zone = recent_5m.iloc[:-3]
     swing_high = float(structure_zone["h"].max())
     swing_low = float(structure_zone["l"].min())
 
-    # Break of Structure: Did the recent price break the swing?
     broke_high = (recent_5m["h"] > swing_high).any()
     broke_low = (recent_5m["l"] < swing_low).any()
 
     tolerance = 3 * PIP_SIZE[sym]
 
-    # --- BUY QM ---
-    # 1. Price broke structure to the upside (above swing_high)
-    # 2. Price pulled back to the QM level (swing_high)
-    # 3. Current candle is bullish and closes above the QM level
     if broke_high and ema_200 and c5_close > ema_200:
         if abs(c5_low - swing_high) <= tolerance and c5_close > swing_high and c5_close > c5_open:
             entry = c5_close
             sl = c5_low - (2 * PIP_SIZE[sym])
             risk = entry - sl
             if to_pips(risk, sym) < MIN_SL_PIPS or to_pips(risk, sym) > 40: return None
-            tp1 = entry + risk # 1:1
-            tp2 = entry + (risk * 2) # 1:2
-            return ("5M Quasimodo", "BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
+            tp1 = entry + risk
+            tp2 = entry + (risk * 2)
+            return ("5M Quasimodo (S2)", "BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
-    # --- SELL QM ---
-    # 1. Price broke structure to the downside (below swing_low)
-    # 2. Price pulled back to the QM level (swing_low)
-    # 3. Current candle is bearish and closes below the QM level
     if broke_low and ema_200 and c5_close < ema_200:
         if abs(c5_high - swing_low) <= tolerance and c5_close < swing_low and c5_close < c5_open:
             entry = c5_close
             sl = c5_high + (2 * PIP_SIZE[sym])
             risk = sl - entry
             if to_pips(risk, sym) < MIN_SL_PIPS or to_pips(risk, sym) > 40: return None
-            tp1 = entry - risk # 1:1
-            tp2 = entry - (risk * 2) # 1:2
-            return ("5M Quasimodo", "SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
+            tp1 = entry - risk
+            tp2 = entry - (risk * 2)
+            return ("5M Quasimodo (S2)", "SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
+
+    return None
+
+# --- S3: 1H MACRO QUASIMODO + 5M ENTRY ---
+def check_s3(sym, df1h, df5, ema_200):
+    if df1h is None or df5 is None or ema_200 is None: return None
+    if len(df1h) < 60: return None
+
+    # Look at last 50 1H candles (about 2 days) for major swing structure
+    h1_zone = df1h.tail(50).copy()
+    # Exclude the last 5 candles for swing identification
+    structure = h1_zone.iloc[:-5]
+    if len(structure) < 20: return None
+
+    major_high = float(structure["h"].max())
+    major_low = float(structure["l"].min())
+
+    # Check if structure was broken recently (last 5-10 candles)
+    recent_h1 = h1_zone.tail(10)
+    broke_high = (recent_h1["h"] > major_high).any()
+    broke_low = (recent_h1["l"] < major_low).any()
+
+    now_b = datetime.now(BROKER_TZ)
+    hour_start = now_b.replace(minute=0, second=0, microsecond=0)
+    df5_hour = df5[(df5["broker"] >= hour_start) & (df5["broker"] + pd.Timedelta(minutes=5) <= now_b)].copy()
+    if len(df5_hour) < 3: return None
+
+    current_5m = df5_hour.iloc[-1]
+    c5_high, c5_low, c5_open, c5_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
+    if current_5m["broker"].minute > 55: return None
+
+    tolerance = 5 * PIP_SIZE[sym]
+
+    # S3 BUY: broke major 1H high, pulled back to QM level (major_high), 5M bullish close above it
+    if broke_high and ema_200 and c5_close > ema_200:
+        if abs(c5_low - major_high) <= tolerance and c5_close > major_high and c5_close > c5_open:
+            entry = c5_close
+            sl = c5_low - (2 * PIP_SIZE[sym])
+            risk = entry - sl
+            if to_pips(risk, sym) < MIN_SL_PIPS or to_pips(risk, sym) > 80: return None
+            tp1 = entry + (risk * 1.5)
+            tp2 = entry + (risk * 3.0)  # Macro target
+            return ("1H Macro Quasimodo (S3)", "BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
+
+    # S3 SELL: broke major 1H low, pulled back to QM level (major_low), 5M bearish close below it
+    if broke_low and ema_200 and c5_close < ema_200:
+        if abs(c5_high - major_low) <= tolerance and c5_close < major_low and c5_close < c5_open:
+            entry = c5_close
+            sl = c5_high + (2 * PIP_SIZE[sym])
+            risk = sl - entry
+            if to_pips(risk, sym) < MIN_SL_PIPS or to_pips(risk, sym) > 80: return None
+            tp1 = entry - (risk * 1.5)
+            tp2 = entry - (risk * 3.0)
+            return ("1H Macro Quasimodo (S3)", "SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
 
     return None
 
@@ -370,10 +414,10 @@ def force_daily_report():
 
 def bot_loop():
     global last_heartbeat
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs (7 Forex/Gold + NAS100, US30, BTCUSD)\n⚡ <b>Strategies:</b> 5M Sweep + Pure 5M Quasimodo\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs (7 Forex/Gold + NAS100, US30, BTCUSD)\n⚡ <b>Strategies:</b> S1 5M Sweep | S2 5M QM | S3 1H Macro QM\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with 9 Pairs, S1 Sweep, Pure 5M Quasimodo S2", flush=True)
+    print("Bot loop started with S1 Sweep, S2 5M QM, S3 1H Macro QM", flush=True)
     
     while True:
         try:
@@ -412,11 +456,12 @@ def bot_loop():
                     
                     df5 = data_5m["df"]
                     df1 = data_1m["df"]
+                    df1h = data_1h["df"]
                     ema_200 = data_1h["ema"]
                     
                     prev = get_just_closed_h1(df5)
                     
-                    # --- S1: 5M SWEEP ---
+                    # --- S1 ---
                     if prev:
                         s1 = check_s1(sym, df5, prev, ema_200)
                         if s1:
@@ -429,11 +474,22 @@ def bot_loop():
                                 send(format_free_teaser(sym, strat, direction), is_vip=False)
                                 active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
                     
-                    # --- S2: PURE 5M QUASIMODO ---
+                    # --- S2 ---
                     s2 = check_s2(sym, df5, ema_200)
                     if s2:
                         strat, direction, entry, sl, tp1, tp2, c_time = s2
                         key = f"{sym}_S2_{c_time}_{direction}"
+                        if key not in sent:
+                            sent[key] = True
+                            send(format_vip_signal(sym, strat, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
+                            send(format_free_teaser(sym, strat, direction), is_vip=False)
+                            active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
+
+                    # --- S3 ---
+                    s3 = check_s3(sym, df1h, df5, ema_200)
+                    if s3:
+                        strat, direction, entry, sl, tp1, tp2, c_time = s3
+                        key = f"{sym}_S3_{c_time}_{direction}"
                         if key not in sent:
                             sent[key] = True
                             send(format_vip_signal(sym, strat, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
