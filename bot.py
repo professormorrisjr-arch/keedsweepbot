@@ -6,7 +6,6 @@ from flask import Flask
 from biquote import Biquote
 
 app = Flask(__name__)
-
 last_heartbeat = time.time()
 
 @app.route('/')
@@ -34,28 +33,20 @@ print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)}", flush=True
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
 PAIRS = {
-    "EURUSD": "EURUSD",
-    "GBPUSD": "GBPUSD",
-    "USDJPY": "USDJPY",
-    "AUDUSD": "AUDUSD",
-    "GBPJPY": "GBPJPY",
-    "XAUUSD": "XAUUSD",
-    "NAS100": "NAS100",
-    "US30": "US30",
-    "BTCUSD": "BTCUSD"
+    "EURUSD": "EURUSD", "GBPUSD": "GBPUSD", "USDJPY": "USDJPY",
+    "AUDUSD": "AUDUSD", "GBPJPY": "GBPJPY", "XAUUSD": "XAUUSD",
+    "NAS100": "NAS100", "US30": "US30", "BTCUSD": "BTCUSD"
 }
 
 PIP_SIZE = {
     "EURUSD": 0.0001, "GBPUSD": 0.0001, "AUDUSD": 0.0001,
-    "USDJPY": 0.01, "GBPJPY": 0.01,
-    "XAUUSD": 0.1,
+    "USDJPY": 0.01, "GBPJPY": 0.01, "XAUUSD": 0.1,
     "NAS100": 1.0, "US30": 1.0, "BTCUSD": 1.0
 }
 
 MIN_RANGE_PIPS = {
     "EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
-    "USDJPY": 8, "GBPJPY": 15,
-    "XAUUSD": 80,
+    "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 80,
     "NAS100": 30, "US30": 40, "BTCUSD": 200
 }
 
@@ -88,7 +79,7 @@ def fmt_price(sym, v):
     if sym in ["NAS100", "US30", "BTCUSD"]: return f"{v:.1f}"
     return f"{v:.5f}"
 
-def format_vip_signal(sym, direction, entry, sl, tp1, tp2, candle_time):
+def format_vip_signal(sym, strategy_name, direction, entry, sl, tp1, tp2, candle_time):
     sl_p = to_pips(entry - sl, sym)
     tp1_p = to_pips(tp1 - entry, sym)
     tp2_p = to_pips(tp2 - entry, sym)
@@ -98,7 +89,7 @@ def format_vip_signal(sym, direction, entry, sl, tp1, tp2, candle_time):
     
     return (
         f"🚨 <b>{sym} | {direction} {dir_emoji}</b>\n"
-        f"💎 <b>VIP Premium Setup</b>\n"
+        f"💎 <b>Strategy:</b> {strategy_name}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"➡️ <b>Entry:</b> <code>{fmt_price(sym, entry)}</code>\n"
         f"🛑 <b>SL:</b> <code>{fmt_price(sym, sl)}</code> ({sl_p:.1f} {unit})\n"
@@ -109,11 +100,12 @@ def format_vip_signal(sym, direction, entry, sl, tp1, tp2, candle_time):
         f"⚠️ <i>Manage your risk. Not financial advice.</i>"
     )
 
-def format_free_teaser(sym, direction):
+def format_free_teaser(sym, strategy_name, direction):
     dir_emoji = "🟢" if "BUY" in direction else "🔴"
     return (
         f"👀 <b>VIP Alert Triggered</b> {dir_emoji}\n"
-        f"A <b>{sym}</b> {direction.split()[0]} signal just fired!\n\n"
+        f"A <b>{sym}</b> {direction.split()[0]} signal just fired!\n"
+        f"⚡ <b>Strategy:</b> {strategy_name}\n\n"
         f"🔒 <i>Entry, Stop Loss, and Take Profits are hidden from the free channel.</i>\n"
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
@@ -165,7 +157,7 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- S1: RELAXED 5M SWEEP (STRICT EMA) ---
+# --- S1: 5M SWEEP ---
 def check_s1(sym, df5, prev, ema_200):
     if prev is None or ema_200 is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -190,67 +182,72 @@ def check_s1(sym, df5, prev, ema_200):
         if c_close < ema_200: return None
         entry = c_close; sl = c_low - (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = ph
         if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
-        return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
+        return ("5M Sweep", "BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
 
     if c_high > ph and c_close < ph:
         if already_closed_outside_high: return None 
         if c_close > ema_200: return None
         entry = c_close; sl = c_high + (2 * PIP_SIZE[sym]); tp1 = (ph + pl) / 2; tp2 = pl
         if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
-        return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
+        return ("5M Sweep", "SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
         
     return None
 
-# --- S2: 5M-ONLY QUASIMODO (QM) ---
-def check_s2(sym, df5, prev, ema_200):
-    if prev is None or df5 is None or ema_200 is None: return None
-    ph, pl = prev["high"], prev["low"]
-    mid = (ph + pl) / 2
-    tolerance = 2 * PIP_SIZE[sym]
+# --- S2: PURE 5M QUASIMODO (QM) ---
+def check_s2(sym, df5, ema_200):
+    if df5 is None or ema_200 is None: return None
     
     now_b = datetime.now(BROKER_TZ)
     hour_start = now_b.replace(minute=0, second=0, microsecond=0)
     
     df5_hour = df5[(df5["broker"] >= hour_start) & (df5["broker"] + pd.Timedelta(minutes=5) <= now_b)].copy()
-    if len(df5_hour) < 5: return None
+    if len(df5_hour) < 8: return None
 
-    already_touched_low = (df5_hour["l"] <= (pl + tolerance)).any()
-    already_touched_high = (df5_hour["h"] >= (ph - tolerance)).any()
-
-    recent_5m = df5_hour.tail(15)
-    if len(recent_5m) < 5: return None
-    
-    swing_high = float(recent_5m["h"].max())
-    swing_low = float(recent_5m["l"].min())
+    recent_5m = df5_hour.tail(20)
+    if len(recent_5m) < 10: return None
     
     current_5m = df5_hour.iloc[-1]
     c5_high, c5_low, c5_open, c5_close = float(current_5m["h"]), float(current_5m["l"]), float(current_5m["o"]), float(current_5m["c"])
+    if current_5m["broker"].minute > 55: return None
 
-    # QM BUY
-    if not already_touched_low and c5_low < pl and c5_close > pl:
-        if c5_close > swing_high - tolerance:
-            qm_level = swing_high
-            if c5_close > qm_level and c5_close > c5_open:
-                if c5_close < ema_200: return None
-                entry = c5_close
-                sl = c5_low - (2 * PIP_SIZE[sym])
-                tp1 = mid
-                tp2 = ph
-                if entry >= tp1 or to_pips(entry - sl, sym) < MIN_SL_PIPS or to_pips(entry - sl, sym) > 40: return None
-                return ("BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
+    # Find the recent swing high/low (excluding the last few candles for structure)
+    structure_zone = recent_5m.iloc[:-3]
+    swing_high = float(structure_zone["h"].max())
+    swing_low = float(structure_zone["l"].min())
 
-    # QM SELL
-    if not already_touched_high and c5_high > ph and c5_close < ph:
-        if c5_close < swing_low + tolerance:
-            qm_level = swing_low
-            if c5_close < qm_level and c5_close < c5_open:
-                if c5_close > ema_200: return None
-                entry = c5_close
-                sl = c5_high + (2 * PIP_SIZE[sym])
-                tp1 = mid
-                tp2 = pl
-                if entry <= tp1 or to_pips(sl - entry, sym) < MIN_SL_PIPS or to_pips(sl - entry, sym) > 40: return None
-                return ("SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
+    # Break of Structure: Did the recent price break the swing?
+    broke_high = (recent_5m["h"] > swing_high).any()
+    broke_low = (recent_5m["l"] < swing_low).any()
+
+    tolerance = 3 * PIP_SIZE[sym]
+
+    # --- BUY QM ---
+    # 1. Price broke structure to the upside (above swing_high)
+    # 2. Price pulled back to the QM level (swing_high)
+    # 3. Current candle is bullish and closes above the QM level
+    if broke_high and ema_200 and c5_close > ema_200:
+        if abs(c5_low - swing_high) <= tolerance and c5_close > swing_high and c5_close > c5_open:
+            entry = c5_close
+            sl = c5_low - (2 * PIP_SIZE[sym])
+            risk = entry - sl
+            if to_pips(risk, sym) < MIN_SL_PIPS or to_pips(risk, sym) > 40: return None
+            tp1 = entry + risk # 1:1
+            tp2 = entry + (risk * 2) # 1:2
+            return ("5M Quasimodo", "BUY 🟢", entry, sl, tp1, tp2, current_5m["broker"])
+
+    # --- SELL QM ---
+    # 1. Price broke structure to the downside (below swing_low)
+    # 2. Price pulled back to the QM level (swing_low)
+    # 3. Current candle is bearish and closes below the QM level
+    if broke_low and ema_200 and c5_close < ema_200:
+        if abs(c5_high - swing_low) <= tolerance and c5_close < swing_low and c5_close < c5_open:
+            entry = c5_close
+            sl = c5_high + (2 * PIP_SIZE[sym])
+            risk = sl - entry
+            if to_pips(risk, sym) < MIN_SL_PIPS or to_pips(risk, sym) > 40: return None
+            tp1 = entry - risk # 1:1
+            tp2 = entry - (risk * 2) # 1:2
+            return ("5M Quasimodo", "SELL 🔴", entry, sl, tp1, tp2, current_5m["broker"])
 
     return None
 
@@ -373,10 +370,10 @@ def force_daily_report():
 
 def bot_loop():
     global last_heartbeat
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs (7 Forex/Gold + NAS100, US30, BTCUSD)\n⚡ <b>Relaxed S1 + 5M Quasimodo S2</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs (7 Forex/Gold + NAS100, US30, BTCUSD)\n⚡ <b>Strategies:</b> 5M Sweep + Pure 5M Quasimodo\n🕒 <b>Timezone:</b> SAST\n\n<i>Please manage your risk. Let's hunt!</i>", is_vip=True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\nWant to see proof of our algorithm?\n🏆 Every time our VIPs hit TP2, we will post the results here.\n\n🔒 <b>Ready to get the exact Entry, SL, and TP?</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", is_vip=False)
     
-    print("Bot loop started with 9 Pairs, Relaxed S1, 5M QM S2, & Watchdog", flush=True)
+    print("Bot loop started with 9 Pairs, S1 Sweep, Pure 5M Quasimodo S2", flush=True)
     
     while True:
         try:
@@ -384,7 +381,6 @@ def bot_loop():
             check_telegram_commands() 
             
             now_b = datetime.now(BROKER_TZ)
-            
             is_forex_time = 8 <= now_b.hour < 18
             is_nas_time = 16 <= now_b.hour < 22
             is_btc_time = True
@@ -419,28 +415,29 @@ def bot_loop():
                     ema_200 = data_1h["ema"]
                     
                     prev = get_just_closed_h1(df5)
-                    if prev is None: continue
                     
-                    key_base = f"{sym}_{prev['time']}"
+                    # --- S1: 5M SWEEP ---
+                    if prev:
+                        s1 = check_s1(sym, df5, prev, ema_200)
+                        if s1:
+                            strat, direction, entry, sl, tp1, tp2, c_time = s1
+                            key_base = f"{sym}_{prev['time']}"
+                            key = key_base + "_S1_" + direction
+                            if key not in sent:
+                                sent[key] = True
+                                send(format_vip_signal(sym, strat, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
+                                send(format_free_teaser(sym, strat, direction), is_vip=False)
+                                active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
                     
-                    s1 = check_s1(sym, df5, prev, ema_200)
-                    if s1:
-                        key = key_base + "_S1_" + s1[0]
-                        if key not in sent:
-                            sent[key] = True
-                            direction, entry, sl, tp1, tp2, c_time = s1
-                            send(format_vip_signal(sym, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
-                            send(format_free_teaser(sym, direction), is_vip=False)
-                            active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
-                    
-                    s2 = check_s2(sym, df5, prev, ema_200)
+                    # --- S2: PURE 5M QUASIMODO ---
+                    s2 = check_s2(sym, df5, ema_200)
                     if s2:
-                        key = key_base + "_S2_" + s2[0]
+                        strat, direction, entry, sl, tp1, tp2, c_time = s2
+                        key = f"{sym}_S2_{c_time}_{direction}"
                         if key not in sent:
                             sent[key] = True
-                            direction, entry, sl, tp1, tp2, c_time = s2
-                            send(format_vip_signal(sym, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
-                            send(format_free_teaser(sym, direction), is_vip=False)
+                            send(format_vip_signal(sym, strat, direction, entry, sl, tp1, tp2, c_time), is_vip=True)
+                            send(format_free_teaser(sym, strat, direction), is_vip=False)
                             active_trades.append({"sym": sym, "direction": direction.split()[0], "entry": entry, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_hit": False})
 
                 except Exception as e:
