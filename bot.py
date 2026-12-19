@@ -175,7 +175,7 @@ def check_s1(sym, df5, prev, ema_200):
         return ("5M Sweep (S1)", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
     return None
 
-# --- S2: 5M QUASIMODO ---
+# --- S2: 5M QUASIMODO (returns QM level) ---
 def check_s2(sym, df5, ema_200):
     if df5 is None or len(df5) < 25 or ema_200 is None: return None
     recent = df5.tail(30).copy()
@@ -191,15 +191,15 @@ def check_s2(sym, df5, ema_200):
         if abs(c_low - swing_high) <= tol and c_close > swing_high and c_close > c_open:
             entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
             if to_pips(risk,sym) < MIN_SL_PIPS or to_pips(risk,sym) > 40: return None
-            return ("5M Quasimodo (S2)", "BUY 🟢", entry, sl, entry+risk, entry+2*risk, current["broker"])
+            return ("5M Quasimodo (S2)", "BUY 🟢", entry, sl, entry+risk, entry+2*risk, current["broker"], swing_high)
     if broke_low and c_close < ema_200:
         if abs(c_high - swing_low) <= tol and c_close < swing_low and c_close < c_open:
             entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
             if to_pips(risk,sym) < MIN_SL_PIPS or to_pips(risk,sym) > 40: return None
-            return ("5M Quasimodo (S2)", "SELL 🔴", entry, sl, entry-risk, entry-2*risk, current["broker"])
+            return ("5M Quasimodo (S2)", "SELL 🔴", entry, sl, entry-risk, entry-2*risk, current["broker"], swing_low)
     return None
 
-# --- S3: 1H MACRO QUASIMODO (50 EMA) ---
+# --- S3: 1H MACRO QUASIMODO (returns QM level) ---
 def check_s3(sym, df1h, df5, ema_50):
     if df1h is None or len(df1h) < 60 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(60).copy()
@@ -218,12 +218,12 @@ def check_s3(sym, df1h, df5, ema_50):
         if abs(c_low - major_high) <= tol and c_close > major_high and c_close > c_open:
             entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
             if to_pips(risk,sym) < MIN_SL_PIPS or to_pips(risk,sym) > 150: return None
-            return ("1H Macro Quasimodo (S3)", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"])
+            return ("1H Macro Quasimodo (S3)", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"], major_high)
     if broke_low and c_close < ema_50:
         if abs(c_high - major_low) <= tol and c_close < major_low and c_close < c_open:
             entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
             if to_pips(risk,sym) < MIN_SL_PIPS or to_pips(risk,sym) > 150: return None
-            return ("1H Macro Quasimodo (S3)", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"])
+            return ("1H Macro Quasimodo (S3)", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], major_low)
     return None
 
 def check_active_trades(batch_1m):
@@ -311,9 +311,9 @@ def force_daily_report():
 
 def bot_loop():
     global last_heartbeat, sent, last_sent_clear_day
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Strategies:</b> S1 5M Sweep | S2 5M QM | S3 1H Macro QM (50 EMA)\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Strategies:</b> S1 5M Sweep | S2 5M QM | S3 1H Macro QM\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\n🏆 VIP TP hits posted here.\n🔒 <b>Get exact entries:</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", False)
-    print("Bot loop started: S1 Sweep, S2 5M QM, S3 1H Macro QM (50 EMA), BTC 24/7", flush=True)
+    print("Bot loop started: S1 Sweep, S2 5M QM, S3 1H Macro QM (50 EMA), QM dedup fixed", flush=True)
     while True:
         try:
             last_heartbeat = time.time()
@@ -352,8 +352,8 @@ def bot_loop():
                                 active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
                     s2 = check_s2(sym, df5, ema_200)
                     if s2:
-                        strat, direction, entry, sl, tp1, tp2, ct = s2
-                        key = f"{sym}_S2_{ct}_{direction}_{round(sl,5)}"
+                        strat, direction, entry, sl, tp1, tp2, ct, qm_level = s2
+                        key = f"{sym}_S2_{direction}_{round(qm_level, 2)}"
                         if key not in sent:
                             sent[key] = True
                             send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
@@ -361,8 +361,8 @@ def bot_loop():
                             active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
                     s3 = check_s3(sym, df1h, df5, ema_50)
                     if s3:
-                        strat, direction, entry, sl, tp1, tp2, ct = s3
-                        key = f"{sym}_S3_{ct}_{direction}_{round(sl,5)}"
+                        strat, direction, entry, sl, tp1, tp2, ct, qm_level = s3
+                        key = f"{sym}_S3_{direction}_{round(qm_level, 2)}"
                         if key not in sent:
                             sent[key] = True
                             send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
