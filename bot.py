@@ -49,7 +49,6 @@ MIN_RANGE_PIPS = {
     "NAS100": 30, "US30": 40, "BTCUSD": 200
 }
 
-# S1/S2 scalp SL floors (relaxed Forex to 3)
 MIN_SL_SCALP = {
     "EURUSD": 3, "GBPUSD": 3, "AUDUSD": 3,
     "USDJPY": 3, "GBPJPY": 5, "XAUUSD": 50,
@@ -77,7 +76,7 @@ MAX_SL_MACRO = {
 sent = {}
 active_trades = []
 daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
-pair_losses = {}  # per pair loss counter per day
+pair_losses = {}
 last_report_day = None
 last_sent_clear_day = None
 last_update_id = 0
@@ -103,6 +102,7 @@ def fmt_price(sym, v):
     if sym in ["NAS100", "US30", "BTCUSD"]: return f"{v:.1f}"
     return f"{v:.5f}"
 
+# --- VIP FORMAT (HIDDEN STRATEGY) ---
 def format_vip_signal(sym, strategy_name, direction, entry, sl, tp1, tp2, candle_time):
     sl_p = to_pips(entry - sl, sym)
     tp1_p = to_pips(tp1 - entry, sym)
@@ -112,7 +112,7 @@ def format_vip_signal(sym, strategy_name, direction, entry, sl, tp1, tp2, candle
     unit = "points" if sym in ["NAS100", "US30", "BTCUSD"] else "pips"
     return (
         f"🚨 <b>{sym} | {direction} {dir_emoji}</b>\n"
-        f"💎 <b>Strategy:</b> {strategy_name}\n"
+        f"💎 <b>VIP Premium Setup</b>\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"➡️ <b>Entry:</b> <code>{fmt_price(sym, entry)}</code>\n"
         f"🛑 <b>SL:</b> <code>{fmt_price(sym, sl)}</code> ({sl_p:.1f} {unit})\n"
@@ -123,12 +123,12 @@ def format_vip_signal(sym, strategy_name, direction, entry, sl, tp1, tp2, candle
         f"⚠️ <i>Manage your risk. Not financial advice.</i>"
     )
 
+# --- FREE FORMAT (HIDDEN STRATEGY) ---
 def format_free_teaser(sym, strategy_name, direction):
     dir_emoji = "🟢" if "BUY" in direction else "🔴"
     return (
         f"👀 <b>VIP Alert Triggered</b> {dir_emoji}\n"
-        f"A <b>{sym}</b> {direction.split()[0]} signal just fired!\n"
-        f"⚡ <b>Strategy:</b> {strategy_name}\n\n"
+        f"A <b>{sym}</b> {direction.split()[0]} signal just fired!\n\n"
         f"🔒 <i>Entry, Stop Loss, and Take Profits are hidden from the free channel.</i>\n"
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
     )
@@ -186,7 +186,6 @@ def check_s1(sym, df5, prev, ema_200):
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
     if current["broker"].minute > 45: return None
 
-    # Relaxed first touch: block only if a previous candle CLOSED outside AND current still far
     closed_out_low = (past["c"] < pl).any()
     closed_out_high = (past["c"] > ph).any()
 
@@ -196,7 +195,7 @@ def check_s1(sym, df5, prev, ema_200):
         entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; tp1 = (ph+pl)/2; tp2 = ph
         rp = to_pips(entry-sl,sym)
         if entry >= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
-        return ("5M Sweep (S1)", "BUY 🟢", entry, sl, tp1, tp2, current["broker"])
+        return ("S1", "BUY 🟢", entry, sl, tp1, tp2, current["broker"])
 
     if c_high > ph and c_close < ph:
         if closed_out_high and c_close > ph - (MIN_RANGE_PIPS[sym] * PIP_SIZE[sym]): return None
@@ -204,7 +203,7 @@ def check_s1(sym, df5, prev, ema_200):
         entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; tp1 = (ph+pl)/2; tp2 = pl
         rp = to_pips(sl-entry,sym)
         if entry <= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
-        return ("5M Sweep (S1)", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
+        return ("S1", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
     return None
 
 # --- S2: 5M QUASIMODO ---
@@ -224,13 +223,13 @@ def check_s2(sym, df5, ema_200):
             entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
             rp = to_pips(risk,sym)
             if rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
-            return ("5M Quasimodo (S2)", "BUY 🟢", entry, sl, entry+risk, entry+2*risk, current["broker"], swing_high)
+            return ("S2", "BUY 🟢", entry, sl, entry+risk, entry+2*risk, current["broker"], swing_high)
     if broke_low and c_close < ema_200:
         if abs(c_high - swing_low) <= tol and c_close < swing_low and c_close < c_open:
             entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
             rp = to_pips(risk,sym)
             if rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
-            return ("5M Quasimodo (S2)", "SELL 🔴", entry, sl, entry-risk, entry-2*risk, current["broker"], swing_low)
+            return ("S2", "SELL 🔴", entry, sl, entry-risk, entry-2*risk, current["broker"], swing_low)
     return None
 
 # --- S3: 1H MACRO QUASIMODO ---
@@ -259,7 +258,7 @@ def check_s3(sym, df1h, df5, ema_50):
                 sl = entry - macro_floor
             risk = entry - sl
             if risk > max_macro: return None
-            return ("1H Macro Quasimodo (S3)", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"], major_high)
+            return ("S3", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"], major_high)
 
     if broke_low and c_close < ema_50:
         if abs(c_high - major_low) <= tol and c_close < major_low and c_close < c_open:
@@ -269,7 +268,7 @@ def check_s3(sym, df1h, df5, ema_50):
                 sl = entry + macro_floor
             risk = sl - entry
             if risk > max_macro: return None
-            return ("1H Macro Quasimodo (S3)", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], major_low)
+            return ("S3", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], major_low)
     return None
 
 def check_active_trades(batch_1m):
@@ -358,9 +357,9 @@ def force_daily_report():
 
 def bot_loop():
     global last_heartbeat, sent, last_sent_clear_day, pair_losses
-    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Strategies:</b> S1 5M Sweep | S2 5M QM | S3 1H Macro QM\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
+    send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\n🏆 VIP TP hits posted here.\n🔒 <b>Get exact entries:</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", False)
-    print("Bot loop started: S1 relaxed, S2/S3 QM, pair loss brake, macro floors", flush=True)
+    print("Bot loop started: hidden strategy labels, S1 relaxed, S2/S3 QM, loss brake", flush=True)
     while True:
         try:
             last_heartbeat = time.time()
@@ -380,7 +379,7 @@ def bot_loop():
             send_daily_report()
             for sym in PAIRS.keys():
                 try:
-                    if pair_losses.get(sym, 0) >= 2: continue  # stop after 2 losses on same pair today
+                    if pair_losses.get(sym, 0) >= 2: continue
                     if sym in ["NAS100","US30"] and not is_nas: continue
                     elif sym not in ["NAS100","US30","BTCUSD"] and not is_forex: continue
                     d5 = batch_5m.get(sym); d1 = batch_1m.get(sym); d1h = batch_1h.get(sym)
