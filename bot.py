@@ -49,28 +49,25 @@ MIN_RANGE_PIPS = {
     "NAS100": 30, "US30": 40, "BTCUSD": 200
 }
 
-# S1/S2 scalp SL floors
+# S1/S2 scalp SL floors (relaxed Forex to 3)
 MIN_SL_SCALP = {
-    "EURUSD": 5, "GBPUSD": 6, "AUDUSD": 5,
-    "USDJPY": 5, "GBPJPY": 10, "XAUUSD": 80,
-    "NAS100": 30, "US30": 40, "BTCUSD": 50
+    "EURUSD": 3, "GBPUSD": 3, "AUDUSD": 3,
+    "USDJPY": 3, "GBPJPY": 5, "XAUUSD": 50,
+    "NAS100": 20, "US30": 30, "BTCUSD": 50
 }
 
-# S1/S2 scalp SL caps
 MAX_SL_SCALP = {
     "EURUSD": 25, "GBPUSD": 30, "AUDUSD": 25,
     "USDJPY": 25, "GBPJPY": 40, "XAUUSD": 300,
     "NAS100": 120, "US30": 150, "BTCUSD": 600
 }
 
-# S3 macro SL floors (wider)
 MIN_SL_MACRO = {
     "EURUSD": 10, "GBPUSD": 12, "AUDUSD": 10,
     "USDJPY": 10, "GBPJPY": 20, "XAUUSD": 160,
     "NAS100": 60, "US30": 80, "BTCUSD": 150
 }
 
-# S3 macro SL caps
 MAX_SL_MACRO = {
     "EURUSD": 60, "GBPUSD": 70, "AUDUSD": 60,
     "USDJPY": 60, "GBPJPY": 90, "XAUUSD": 600,
@@ -79,8 +76,8 @@ MAX_SL_MACRO = {
 
 sent = {}
 active_trades = []
-
 daily_stats = {"wins": 0, "losses": 0, "pips": 0.0}
+pair_losses = {}  # per pair loss counter per day
 last_report_day = None
 last_sent_clear_day = None
 last_update_id = 0
@@ -176,7 +173,7 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- S1: 5M SWEEP ---
+# --- S1: RELAXED FIRST-TOUCH SWEEP ---
 def check_s1(sym, df5, prev, ema_200):
     if prev is None or ema_200 is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -188,23 +185,29 @@ def check_s1(sym, df5, prev, ema_200):
     current = df.iloc[-1]; past = df.iloc[:-1]
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
     if current["broker"].minute > 45: return None
+
+    # Relaxed first touch: block only if a previous candle CLOSED outside AND current still far
     closed_out_low = (past["c"] < pl).any()
     closed_out_high = (past["c"] > ph).any()
+
     if c_low < pl and c_close > pl:
-        if closed_out_low or c_close < ema_200: return None
+        if closed_out_low and c_close < pl + (MIN_RANGE_PIPS[sym] * PIP_SIZE[sym]): return None
+        if c_close < ema_200: return None
         entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; tp1 = (ph+pl)/2; tp2 = ph
         rp = to_pips(entry-sl,sym)
         if entry >= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
         return ("5M Sweep (S1)", "BUY 🟢", entry, sl, tp1, tp2, current["broker"])
+
     if c_high > ph and c_close < ph:
-        if closed_out_high or c_close > ema_200: return None
+        if closed_out_high and c_close > ph - (MIN_RANGE_PIPS[sym] * PIP_SIZE[sym]): return None
+        if c_close > ema_200: return None
         entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; tp1 = (ph+pl)/2; tp2 = pl
         rp = to_pips(sl-entry,sym)
         if entry <= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
         return ("5M Sweep (S1)", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
     return None
 
-# --- S2: 5M QUASIMODO (BTC tolerance + SL floor) ---
+# --- S2: 5M QUASIMODO ---
 def check_s2(sym, df5, ema_200):
     if df5 is None or len(df5) < 25 or ema_200 is None: return None
     recent = df5.tail(30).copy()
@@ -215,10 +218,7 @@ def check_s2(sym, df5, ema_200):
     broke_low = (recent["l"] < swing_low).any()
     current = recent.iloc[-1]
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
-
-    # BTC uses 15-point tolerance; others 3 pips
     tol = 15 * PIP_SIZE[sym] if sym == "BTCUSD" else 3 * PIP_SIZE[sym]
-
     if broke_high and c_close > ema_200:
         if abs(c_low - swing_high) <= tol and c_close > swing_high and c_close > c_open:
             entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
@@ -233,7 +233,7 @@ def check_s2(sym, df5, ema_200):
             return ("5M Quasimodo (S2)", "SELL 🔴", entry, sl, entry-risk, entry-2*risk, current["broker"], swing_low)
     return None
 
-# --- S3: 1H MACRO QUASIMODO (macro SL floor) ---
+# --- S3: 1H MACRO QUASIMODO ---
 def check_s3(sym, df1h, df5, ema_50):
     if df1h is None or len(df1h) < 60 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(60).copy()
@@ -273,7 +273,7 @@ def check_s3(sym, df1h, df5, ema_50):
     return None
 
 def check_active_trades(batch_1m):
-    global active_trades, daily_stats
+    global active_trades, daily_stats, pair_losses
     keep = []
     for trade in active_trades:
         sym = trade["sym"]; direction = trade["direction"]; tp1 = trade["tp1"]; tp2 = trade["tp2"]; sl = trade["sl"]
@@ -293,6 +293,7 @@ def check_active_trades(batch_1m):
         if (direction=="BUY" and price<=sl) or (direction=="SELL" and price>=sl):
             send(f"🛑 <b>VIP SL HIT</b> on <b>{sym}</b>. Trade Closed.\nPrice: <code>{fmt_price(sym,price)}</code>", True)
             daily_stats["losses"] += 1; daily_stats["pips"] -= to_pips(abs(trade["entry"]-sl), sym)
+            pair_losses[sym] = pair_losses.get(sym, 0) + 1
             continue
         keep.append(trade)
     active_trades = keep
@@ -356,10 +357,10 @@ def force_daily_report():
     send(report, True)
 
 def bot_loop():
-    global last_heartbeat, sent, last_sent_clear_day
+    global last_heartbeat, sent, last_sent_clear_day, pair_losses
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Strategies:</b> S1 5M Sweep | S2 5M QM | S3 1H Macro QM\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\n🏆 VIP TP hits posted here.\n🔒 <b>Get exact entries:</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", False)
-    print("Bot loop started: BTC S2 tolerance 15, macro floors, QM dedup", flush=True)
+    print("Bot loop started: S1 relaxed, S2/S3 QM, pair loss brake, macro floors", flush=True)
     while True:
         try:
             last_heartbeat = time.time()
@@ -368,6 +369,7 @@ def bot_loop():
             today = now_b.date()
             if last_sent_clear_day != today:
                 sent = {}
+                pair_losses = {}
                 last_sent_clear_day = today
             is_forex = 8 <= now_b.hour < 18
             is_nas = 16 <= now_b.hour < 22
@@ -378,6 +380,7 @@ def bot_loop():
             send_daily_report()
             for sym in PAIRS.keys():
                 try:
+                    if pair_losses.get(sym, 0) >= 2: continue  # stop after 2 losses on same pair today
                     if sym in ["NAS100","US30"] and not is_nas: continue
                     elif sym not in ["NAS100","US30","BTCUSD"] and not is_forex: continue
                     d5 = batch_5m.get(sym); d1 = batch_1m.get(sym); d1h = batch_1h.get(sym)
