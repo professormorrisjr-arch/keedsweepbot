@@ -27,7 +27,8 @@ threading.Thread(target=run_flask, daemon=True).start()
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
 FREE_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 VIP_CHAT_ID = os.environ.get("VIP_CHAT_ID", "")
-print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)}", flush=True)
+ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "7279745404")
+print(f"FREE set: {bool(FREE_CHAT_ID)} VIP set: {bool(VIP_CHAT_ID)} ADMIN set: {bool(ADMIN_CHAT_ID)}", flush=True)
 
 BROKER_TZ = ZoneInfo("Africa/Johannesburg")
 
@@ -77,7 +78,6 @@ MAX_SL_MACRO = {
     "NAS100": 250, "US30": 300, "BTCUSD": 1500
 }
 
-# Daily CRT SL caps (between scalp and macro)
 MIN_SL_DAILY = {
     "EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
     "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 100,
@@ -112,6 +112,15 @@ def send(msg, is_vip=True):
     except Exception as e:
         print(f"Send fail: {e}", flush=True)
 
+def send_to_admin(msg):
+    if not TOKEN or not ADMIN_CHAT_ID:
+        return
+    try:
+        requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                      json={"chat_id": ADMIN_CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=15)
+    except Exception as e:
+        print(f"Admin send fail: {e}", flush=True)
+
 def fmt_price(sym, v):
     if sym in ["GBPJPY", "USDJPY", "EURJPY"]: return f"{v:.3f}"
     if sym == "XAUUSD": return f"{v:.2f}"
@@ -145,6 +154,20 @@ def format_free_teaser(sym, strategy_name, direction):
         f"A <b>{sym}</b> {direction.split()[0]} signal just fired!\n\n"
         f"🔒 <i>Entry, Stop Loss, and Take Profits are hidden from the free channel.</i>\n"
         f"👉 <b>Upgrade to VIP to get instant entries:</b> https://t.me/+1Suu_ZH2IvdmMTFk"
+    )
+
+def format_admin_copy(sym, strategy_name, direction, entry, sl, tp1, tp2, candle_time):
+    time_str = candle_time.strftime('%H:%M') if hasattr(candle_time, 'strftime') else str(candle_time)
+    return (
+        f"🔐 <b>ADMIN COPY</b>\n"
+        f"Pair: {sym}\n"
+        f"Strategy: {strategy_name}\n"
+        f"Direction: {direction}\n"
+        f"Entry: {fmt_price(sym, entry)}\n"
+        f"SL: {fmt_price(sym, sl)}\n"
+        f"TP1: {fmt_price(sym, tp1)}\n"
+        f"TP2: {fmt_price(sym, tp2)}\n"
+        f"Time: {time_str} SAST"
     )
 
 def calculate_ema(df, period):
@@ -187,7 +210,7 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- S1: RELAXED 5M SWEEP (same as before) ---
+# --- S1: RELAXED 5M SWEEP ---
 def check_s1(sym, df5, prev, ema_200):
     if prev is None or ema_200 is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -207,67 +230,51 @@ def check_s1(sym, df5, prev, ema_200):
         entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; tp1 = (ph+pl)/2; tp2 = ph
         rp = to_pips(entry-sl,sym)
         if entry >= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
-        return ("S1", "BUY 🟢", entry, sl, tp1, tp2, current["broker"])
+        return ("5M Sweep (S1)", "BUY 🟢", entry, sl, tp1, tp2, current["broker"])
     if c_high > ph and c_close < ph:
         if closed_out_high and c_close > ph - (MIN_RANGE_PIPS[sym] * PIP_SIZE[sym]): return None
         if c_close > ema_200: return None
         entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; tp1 = (ph+pl)/2; tp2 = pl
         rp = to_pips(sl-entry,sym)
         if entry <= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
-        return ("S1", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
+        return ("5M Sweep (S1)", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
     return None
 
-# --- NEW S2: DAILY CRT SNIPER (15M entry, daily H/L/50%) ---
+# --- S2: DAILY CRT SNIPER ---
 def check_daily_crt(sym, df_d, df_15, ema_200):
     if df_d is None or len(df_d) < 3 or df_15 is None or ema_200 is None: return None
-    # Yesterday's daily candle
     yday = df_d.iloc[-2]
     ydh = float(yday["h"]); ydl = float(yday["l"])
     if to_pips(ydh - ydl, sym) < MIN_DAILY_RANGE[sym]: return None
     mid = (ydh + ydl) / 2
-
-    # Use last 15M closed candle
     current = df_15.iloc[-1]
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
-
-    # Avoid chop around 50%: price must be clearly above or below mid
     chop_band = (ydh - ydl) * 0.10
     if abs(c_close - mid) <= chop_band: return None
 
-    tol = 3 * PIP_SIZE[sym]
-
-    # --- SELL setup (above 50%): sweep yesterday's high and close back inside ---
     if c_close > mid:
-        # Sweep high but close below it
         if c_high > ydh and c_close < ydh and c_close < c_open:
-            entry = c_close
-            sl = c_high + 2*PIP_SIZE[sym]
-            risk = sl - entry
+            entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
             rp = to_pips(risk, sym)
             if rp < MIN_SL_DAILY[sym] or rp > MAX_SL_DAILY[sym]: return None
-            if c_close > ema_200: return None  # must be bearish trend (200 EMA filter)
-            tp1 = mid
-            tp2 = ydl
+            if c_close > ema_200: return None
+            tp1 = mid; tp2 = ydl
             if entry <= tp1 or entry <= tp2: return None
-            return ("Daily CRT S2", "SELL 🔴", entry, sl, tp1, tp2, current["broker"], ydh)
+            return ("Daily CRT (S2)", "SELL 🔴", entry, sl, tp1, tp2, current["broker"], ydh)
 
-    # --- BUY setup (below 50%): sweep yesterday's low and close back inside ---
     if c_close < mid:
         if c_low < ydl and c_close > ydl and c_close > c_open:
-            entry = c_close
-            sl = c_low - 2*PIP_SIZE[sym]
-            risk = entry - sl
+            entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
             rp = to_pips(risk, sym)
             if rp < MIN_SL_DAILY[sym] or rp > MAX_SL_DAILY[sym]: return None
-            if c_close < ema_200: return None  # must be bullish trend (200 EMA filter)
-            tp1 = mid
-            tp2 = ydh
+            if c_close < ema_200: return None
+            tp1 = mid; tp2 = ydh
             if entry >= tp1 or entry >= tp2: return None
-            return ("Daily CRT S2", "BUY 🟢", entry, sl, tp1, tp2, current["broker"], ydl)
+            return ("Daily CRT (S2)", "BUY 🟢", entry, sl, tp1, tp2, current["broker"], ydl)
 
     return None
 
-# --- S3: 1H MACRO QUASIMODO (unchanged) ---
+# --- S3: 1H MACRO QUASIMODO ---
 def check_s3(sym, df1h, df5, ema_50):
     if df1h is None or len(df1h) < 60 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(60).copy()
@@ -287,23 +294,21 @@ def check_s3(sym, df1h, df5, ema_50):
 
     if broke_high and c_close > ema_50:
         if abs(c_low - major_high) <= tol and c_close > major_high and c_close > c_open:
-            entry = c_close
-            sl = c_low - 2*PIP_SIZE[sym]
+            entry = c_close; sl = c_low - 2*PIP_SIZE[sym]
             if (entry - sl) < macro_floor:
                 sl = entry - macro_floor
             risk = entry - sl
             if risk > max_macro: return None
-            return ("S3", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"], major_high)
+            return ("1H Macro QM (S3)", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"], major_high)
 
     if broke_low and c_close < ema_50:
         if abs(c_high - major_low) <= tol and c_close < major_low and c_close < c_open:
-            entry = c_close
-            sl = c_high + 2*PIP_SIZE[sym]
+            entry = c_close; sl = c_high + 2*PIP_SIZE[sym]
             if (sl - entry) < macro_floor:
                 sl = entry + macro_floor
             risk = sl - entry
             if risk > max_macro: return None
-            return ("S3", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], major_low)
+            return ("1H Macro QM (S3)", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], major_low)
     return None
 
 def check_active_trades(batch_1m):
@@ -394,7 +399,7 @@ def bot_loop():
     global last_heartbeat, sent, last_sent_clear_day, pair_losses
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\n🏆 VIP TP hits posted here.\n🔒 <b>Get exact entries:</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", False)
-    print("Bot loop started: S1 Sweep, S2 Daily CRT, S3 1H Macro QM", flush=True)
+    print("Bot loop started: S1 Sweep, S2 Daily CRT, S3 1H Macro QM, Admin Copy", flush=True)
     while True:
         try:
             last_heartbeat = time.time()
@@ -435,6 +440,7 @@ def bot_loop():
                                 sent[key] = True
                                 send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
                                 send(format_free_teaser(sym,strat,direction), False)
+                                send_to_admin(format_admin_copy(sym,strat,direction,entry,sl,tp1,tp2,ct))
                                 active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
                     s2 = check_daily_crt(sym, dfd, df15, ema_200)
                     if s2:
@@ -444,6 +450,7 @@ def bot_loop():
                             sent[key] = True
                             send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
                             send(format_free_teaser(sym,strat,direction), False)
+                            send_to_admin(format_admin_copy(sym,strat,direction,entry,sl,tp1,tp2,ct))
                             active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
                     s3 = check_s3(sym, df1h, df5, ema_50)
                     if s3:
@@ -453,6 +460,7 @@ def bot_loop():
                             sent[key] = True
                             send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
                             send(format_free_teaser(sym,strat,direction), False)
+                            send_to_admin(format_admin_copy(sym,strat,direction,entry,sl,tp1,tp2,ct))
                             active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
                 except Exception as e:
                     print(f"Pair err {sym}: {e}", flush=True)
