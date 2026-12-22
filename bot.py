@@ -49,12 +49,17 @@ MIN_RANGE_PIPS = {
     "NAS100": 30, "US30": 40, "BTCUSD": 200
 }
 
+MIN_DAILY_RANGE = {
+    "EURUSD": 30, "GBPUSD": 40, "AUDUSD": 30,
+    "USDJPY": 30, "GBPJPY": 60, "XAUUSD": 300,
+    "NAS100": 150, "US30": 200, "BTCUSD": 800
+}
+
 MIN_SL_SCALP = {
     "EURUSD": 3, "GBPUSD": 3, "AUDUSD": 3,
     "USDJPY": 3, "GBPJPY": 5, "XAUUSD": 50,
     "NAS100": 20, "US30": 30, "BTCUSD": 50
 }
-
 MAX_SL_SCALP = {
     "EURUSD": 25, "GBPUSD": 30, "AUDUSD": 25,
     "USDJPY": 25, "GBPJPY": 40, "XAUUSD": 300,
@@ -66,11 +71,22 @@ MIN_SL_MACRO = {
     "USDJPY": 10, "GBPJPY": 20, "XAUUSD": 160,
     "NAS100": 60, "US30": 80, "BTCUSD": 150
 }
-
 MAX_SL_MACRO = {
     "EURUSD": 60, "GBPUSD": 70, "AUDUSD": 60,
     "USDJPY": 60, "GBPJPY": 90, "XAUUSD": 600,
     "NAS100": 250, "US30": 300, "BTCUSD": 1500
+}
+
+# Daily CRT SL caps (between scalp and macro)
+MIN_SL_DAILY = {
+    "EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
+    "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 100,
+    "NAS100": 40, "US30": 50, "BTCUSD": 100
+}
+MAX_SL_DAILY = {
+    "EURUSD": 50, "GBPUSD": 60, "AUDUSD": 50,
+    "USDJPY": 50, "GBPJPY": 80, "XAUUSD": 500,
+    "NAS100": 220, "US30": 250, "BTCUSD": 1000
 }
 
 sent = {}
@@ -102,7 +118,6 @@ def fmt_price(sym, v):
     if sym in ["NAS100", "US30", "BTCUSD"]: return f"{v:.1f}"
     return f"{v:.5f}"
 
-# --- VIP FORMAT (HIDDEN STRATEGY) ---
 def format_vip_signal(sym, strategy_name, direction, entry, sl, tp1, tp2, candle_time):
     sl_p = to_pips(entry - sl, sym)
     tp1_p = to_pips(tp1 - entry, sym)
@@ -123,7 +138,6 @@ def format_vip_signal(sym, strategy_name, direction, entry, sl, tp1, tp2, candle
         f"⚠️ <i>Manage your risk. Not financial advice.</i>"
     )
 
-# --- FREE FORMAT (HIDDEN STRATEGY) ---
 def format_free_teaser(sym, strategy_name, direction):
     dir_emoji = "🟢" if "BUY" in direction else "🔴"
     return (
@@ -139,7 +153,7 @@ def calculate_ema(df, period):
     return float(df.iloc[-1]['ema'])
 
 def get_batch_data(interval):
-    interval_map = {"5m": "5m", "1m": "1m", "1h": "1h"}
+    interval_map = {"5m": "5m", "1m": "1m", "1h": "1h", "15m": "15min", "1d": "1day"}
     bq_interval = interval_map.get(interval, interval)
     result_dict = {}
     for sym, ticker in PAIRS.items():
@@ -173,7 +187,7 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- S1: RELAXED FIRST-TOUCH SWEEP ---
+# --- S1: RELAXED 5M SWEEP (same as before) ---
 def check_s1(sym, df5, prev, ema_200):
     if prev is None or ema_200 is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -185,10 +199,8 @@ def check_s1(sym, df5, prev, ema_200):
     current = df.iloc[-1]; past = df.iloc[:-1]
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
     if current["broker"].minute > 45: return None
-
     closed_out_low = (past["c"] < pl).any()
     closed_out_high = (past["c"] > ph).any()
-
     if c_low < pl and c_close > pl:
         if closed_out_low and c_close < pl + (MIN_RANGE_PIPS[sym] * PIP_SIZE[sym]): return None
         if c_close < ema_200: return None
@@ -196,7 +208,6 @@ def check_s1(sym, df5, prev, ema_200):
         rp = to_pips(entry-sl,sym)
         if entry >= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
         return ("S1", "BUY 🟢", entry, sl, tp1, tp2, current["broker"])
-
     if c_high > ph and c_close < ph:
         if closed_out_high and c_close > ph - (MIN_RANGE_PIPS[sym] * PIP_SIZE[sym]): return None
         if c_close > ema_200: return None
@@ -206,33 +217,57 @@ def check_s1(sym, df5, prev, ema_200):
         return ("S1", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
     return None
 
-# --- S2: 5M QUASIMODO ---
-def check_s2(sym, df5, ema_200):
-    if df5 is None or len(df5) < 25 or ema_200 is None: return None
-    recent = df5.tail(30).copy()
-    structure = recent.iloc[:-3]
-    swing_high = float(structure["h"].max())
-    swing_low = float(structure["l"].min())
-    broke_high = (recent["h"] > swing_high).any()
-    broke_low = (recent["l"] < swing_low).any()
-    current = recent.iloc[-1]
+# --- NEW S2: DAILY CRT SNIPER (15M entry, daily H/L/50%) ---
+def check_daily_crt(sym, df_d, df_15, ema_200):
+    if df_d is None or len(df_d) < 3 or df_15 is None or ema_200 is None: return None
+    # Yesterday's daily candle
+    yday = df_d.iloc[-2]
+    ydh = float(yday["h"]); ydl = float(yday["l"])
+    if to_pips(ydh - ydl, sym) < MIN_DAILY_RANGE[sym]: return None
+    mid = (ydh + ydl) / 2
+
+    # Use last 15M closed candle
+    current = df_15.iloc[-1]
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
-    tol = 15 * PIP_SIZE[sym] if sym == "BTCUSD" else 3 * PIP_SIZE[sym]
-    if broke_high and c_close > ema_200:
-        if abs(c_low - swing_high) <= tol and c_close > swing_high and c_close > c_open:
-            entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
-            rp = to_pips(risk,sym)
-            if rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
-            return ("S2", "BUY 🟢", entry, sl, entry+risk, entry+2*risk, current["broker"], swing_high)
-    if broke_low and c_close < ema_200:
-        if abs(c_high - swing_low) <= tol and c_close < swing_low and c_close < c_open:
-            entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
-            rp = to_pips(risk,sym)
-            if rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
-            return ("S2", "SELL 🔴", entry, sl, entry-risk, entry-2*risk, current["broker"], swing_low)
+
+    # Avoid chop around 50%: price must be clearly above or below mid
+    chop_band = (ydh - ydl) * 0.10
+    if abs(c_close - mid) <= chop_band: return None
+
+    tol = 3 * PIP_SIZE[sym]
+
+    # --- SELL setup (above 50%): sweep yesterday's high and close back inside ---
+    if c_close > mid:
+        # Sweep high but close below it
+        if c_high > ydh and c_close < ydh and c_close < c_open:
+            entry = c_close
+            sl = c_high + 2*PIP_SIZE[sym]
+            risk = sl - entry
+            rp = to_pips(risk, sym)
+            if rp < MIN_SL_DAILY[sym] or rp > MAX_SL_DAILY[sym]: return None
+            if c_close > ema_200: return None  # must be bearish trend (200 EMA filter)
+            tp1 = mid
+            tp2 = ydl
+            if entry <= tp1 or entry <= tp2: return None
+            return ("Daily CRT S2", "SELL 🔴", entry, sl, tp1, tp2, current["broker"], ydh)
+
+    # --- BUY setup (below 50%): sweep yesterday's low and close back inside ---
+    if c_close < mid:
+        if c_low < ydl and c_close > ydl and c_close > c_open:
+            entry = c_close
+            sl = c_low - 2*PIP_SIZE[sym]
+            risk = entry - sl
+            rp = to_pips(risk, sym)
+            if rp < MIN_SL_DAILY[sym] or rp > MAX_SL_DAILY[sym]: return None
+            if c_close < ema_200: return None  # must be bullish trend (200 EMA filter)
+            tp1 = mid
+            tp2 = ydh
+            if entry >= tp1 or entry >= tp2: return None
+            return ("Daily CRT S2", "BUY 🟢", entry, sl, tp1, tp2, current["broker"], ydl)
+
     return None
 
-# --- S3: 1H MACRO QUASIMODO ---
+# --- S3: 1H MACRO QUASIMODO (unchanged) ---
 def check_s3(sym, df1h, df5, ema_50):
     if df1h is None or len(df1h) < 60 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(60).copy()
@@ -359,7 +394,7 @@ def bot_loop():
     global last_heartbeat, sent, last_sent_clear_day, pair_losses
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\n🏆 VIP TP hits posted here.\n🔒 <b>Get exact entries:</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", False)
-    print("Bot loop started: hidden strategy labels, S1 relaxed, S2/S3 QM, loss brake", flush=True)
+    print("Bot loop started: S1 Sweep, S2 Daily CRT, S3 1H Macro QM", flush=True)
     while True:
         try:
             last_heartbeat = time.time()
@@ -374,7 +409,9 @@ def bot_loop():
             is_nas = 16 <= now_b.hour < 22
             batch_5m = get_batch_data("5m"); time.sleep(1)
             batch_1m = get_batch_data("1m"); time.sleep(1)
-            batch_1h = get_batch_data("1h")
+            batch_1h = get_batch_data("1h"); time.sleep(1)
+            batch_15m = get_batch_data("15m"); time.sleep(1)
+            batch_1d = get_batch_data("1d")
             check_active_trades(batch_1m)
             send_daily_report()
             for sym in PAIRS.keys():
@@ -383,8 +420,10 @@ def bot_loop():
                     if sym in ["NAS100","US30"] and not is_nas: continue
                     elif sym not in ["NAS100","US30","BTCUSD"] and not is_forex: continue
                     d5 = batch_5m.get(sym); d1 = batch_1m.get(sym); d1h = batch_1h.get(sym)
-                    if not d5 or not d1 or not d1h: continue
+                    d15 = batch_15m.get(sym); dd = batch_1d.get(sym)
+                    if not d5 or not d1 or not d1h or not d15 or not dd: continue
                     df5 = d5["df"]; df1 = d1["df"]; df1h = d1h["df"]
+                    df15 = d15["df"]; dfd = dd["df"]
                     ema_200 = d1h["ema_200"]; ema_50 = d1h["ema_50"]
                     prev = get_just_closed_h1(df5)
                     if prev:
@@ -397,7 +436,7 @@ def bot_loop():
                                 send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
                                 send(format_free_teaser(sym,strat,direction), False)
                                 active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
-                    s2 = check_s2(sym, df5, ema_200)
+                    s2 = check_daily_crt(sym, dfd, df15, ema_200)
                     if s2:
                         strat, direction, entry, sl, tp1, tp2, ct, qm_level = s2
                         key = f"{sym}_S2_{direction}_{round(qm_level, 2)}"
