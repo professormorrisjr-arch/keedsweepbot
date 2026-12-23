@@ -176,8 +176,12 @@ def calculate_ema(df, period):
     return float(df.iloc[-1]['ema'])
 
 def get_batch_data(interval):
-    interval_map = {"5m": "5m", "1m": "1m", "1h": "1h", "15m": "15min", "1d": "1day"}
-    bq_interval = interval_map.get(interval, interval)
+    valid = {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}
+    alias = {"15min": "15m", "1day": "1d"}
+    bq_interval = alias.get(interval, interval)
+    if bq_interval not in valid:
+        print(f"Unsupported Biquote interval requested: {interval}", flush=True)
+        return {}
     result_dict = {}
     for sym, ticker in PAIRS.items():
         try:
@@ -196,8 +200,8 @@ def get_batch_data(interval):
                 df['broker'] = df['time'].dt.tz_localize('UTC').dt.tz_convert(BROKER_TZ)
             for col in ["o","h","l","c"]:
                 df[col] = df[col].astype(float)
-            ema_200 = calculate_ema(df, 200) if interval == "1h" else None
-            ema_50 = calculate_ema(df, 50) if interval == "1h" else None
+            ema_200 = calculate_ema(df, 200) if bq_interval == "1h" else None
+            ema_50 = calculate_ema(df, 50) if bq_interval == "1h" else None
             result_dict[sym] = {"df": df[["broker","o","h","l","c"]], "ema_200": ema_200, "ema_50": ema_50}
         except Exception as e:
             print(f"Biquote error {sym}: {e}", flush=True)
