@@ -36,12 +36,12 @@ PAIRS = {
 }
 PIP_SIZE = {"EURUSD":0.0001,"GBPUSD":0.0001,"AUDUSD":0.0001,"USDJPY":0.01,"GBPJPY":0.01,"XAUUSD":0.1,"NAS100":1.0,"US30":1.0,"BTCUSD":1.0}
 MIN_RANGE_PIPS = {"EURUSD":8,"GBPUSD":10,"AUDUSD":8,"USDJPY":8,"GBPJPY":15,"XAUUSD":80,"NAS100":30,"US30":40,"BTCUSD":200}
-MIN_DAILY_RANGE = {"EURUSD":30,"GBPUSD":40,"AUDUSD":30,"USDJPY":30,"GBPJPY":60,"XAUUSD":300,"NAS100":150,"US30":200,"BTCUSD":800}
-MIN_SL_SCALP = {"EURUSD":3,"GBPUSD":3,"AUDUSD":3,"USDJPY":3,"GBPJPY":5,"XAUUSD":50,"NAS100":20,"US30":30,"BTCUSD":50}
+MIN_DAILY_RANGE = {"EURUSD":20,"GBPUSD":25,"AUDUSD":20,"USDJPY":20,"GBPJPY":40,"XAUUSD":200,"NAS100":100,"US30":140,"BTCUSD":600}
+MIN_SL_SCALP = {"EURUSD":2,"GBPUSD":2,"AUDUSD":2,"USDJPY":2,"GBPJPY":4,"XAUUSD":40,"NAS100":15,"US30":25,"BTCUSD":40}
 MAX_SL_SCALP = {"EURUSD":25,"GBPUSD":30,"AUDUSD":25,"USDJPY":25,"GBPJPY":40,"XAUUSD":300,"NAS100":120,"US30":150,"BTCUSD":600}
 MIN_SL_MACRO = {"EURUSD":10,"GBPUSD":12,"AUDUSD":10,"USDJPY":10,"GBPJPY":20,"XAUUSD":160,"NAS100":60,"US30":80,"BTCUSD":150}
 MAX_SL_MACRO = {"EURUSD":60,"GBPUSD":70,"AUDUSD":60,"USDJPY":60,"GBPJPY":90,"XAUUSD":600,"NAS100":250,"US30":300,"BTCUSD":1500}
-MIN_SL_DAILY = {"EURUSD":8,"GBPUSD":10,"AUDUSD":8,"USDJPY":8,"GBPJPY":15,"XAUUSD":100,"NAS100":40,"US30":50,"BTCUSD":100}
+MIN_SL_DAILY = {"EURUSD":6,"GBPUSD":8,"AUDUSD":6,"USDJPY":6,"GBPJPY":12,"XAUUSD":80,"NAS100":30,"US30":40,"BTCUSD":80}
 MAX_SL_DAILY = {"EURUSD":50,"GBPUSD":60,"AUDUSD":50,"USDJPY":50,"GBPJPY":80,"XAUUSD":500,"NAS100":220,"US30":250,"BTCUSD":1000}
 MIN_SL_QM = {"EURUSD":8,"GBPUSD":10,"AUDUSD":8,"USDJPY":8,"GBPJPY":15,"XAUUSD":100,"NAS100":40,"US30":50,"BTCUSD":100}
 MAX_SL_QM = {"EURUSD":60,"GBPUSD":70,"AUDUSD":60,"USDJPY":60,"GBPJPY":90,"XAUUSD":600,"NAS100":250,"US30":300,"BTCUSD":1500}
@@ -141,6 +141,7 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high":float(row["h"]), "low":float(row["l"]), "close":float(row["c"]), "time":df.index[-2]}
 
+# --- S1 RELAXED + REJECTION HALF ---
 def check_s1(sym, df5, prev, ema_200):
     if prev is None or ema_200 is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -149,45 +150,43 @@ def check_s1(sym, df5, prev, ema_200):
     hs = now_b.replace(minute=0, second=0, microsecond=0)
     df = df5[(df5["broker"] >= hs) & (df5["broker"] + pd.Timedelta(minutes=5) <= now_b)].copy()
     if df.empty or len(df) < 2: return None
-    cur = df.iloc[-1]; past = df.iloc[:-1]
+    cur = df.iloc[-1]
     ch, cl, co, cc = float(cur["h"]), float(cur["l"]), float(cur["o"]), float(cur["c"])
     if cur["broker"].minute > 45: return None
-    out_l = (past["c"] < pl).any(); out_h = (past["c"] > ph).any()
-    if cl < pl and cc > pl:
-        if out_l and cc < pl + (MIN_RANGE_PIPS[sym]*PIP_SIZE[sym]): return None
-        if cc < ema_200: return None
+    mid_c = (ch + cl) / 2
+    if cl < pl and cc > pl and cc > mid_c and cc >= ema_200:
         e = cc; sl = cl - 2*PIP_SIZE[sym]; tp1 = (ph+pl)/2; tp2 = ph
         rp = to_pips(e-sl,sym)
         if e >= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
         return ("5M Sweep (S1)","BUY 🟢",e,sl,tp1,tp2,cur["broker"])
-    if ch > ph and cc < ph:
-        if out_h and cc > ph - (MIN_RANGE_PIPS[sym]*PIP_SIZE[sym]): return None
-        if cc > ema_200: return None
+    if ch > ph and cc < ph and cc < mid_c and cc <= ema_200:
         e = cc; sl = ch + 2*PIP_SIZE[sym]; tp1 = (ph+pl)/2; tp2 = pl
         rp = to_pips(sl-e,sym)
         if e <= tp1 or rp < MIN_SL_SCALP[sym] or rp > MAX_SL_SCALP[sym]: return None
         return ("5M Sweep (S1)","SELL 🔴",e,sl,tp1,tp2,cur["broker"])
     return None
 
+# --- S2 DAILY CRT RELAXED ---
 def check_daily_crt(sym, dfd, df15, ema_200):
     if dfd is None or len(dfd) < 3 or df15 is None or ema_200 is None: return None
     yd = dfd.iloc[-2]; ydh, ydl = float(yd["h"]), float(yd["l"])
     if to_pips(ydh - ydl, sym) < MIN_DAILY_RANGE[sym]: return None
     mid = (ydh + ydl)/2
     cur = df15.iloc[-1]; ch, cl, co, cc = float(cur["h"]), float(cur["l"]), float(cur["o"]), float(cur["c"])
-    if abs(cc - mid) <= (ydh - ydl)*0.10: return None
-    if cc > mid and ch > ydh and cc < ydh and cc < co:
+    if abs(cc - mid) <= (ydh - ydl)*0.06: return None
+    if cc > mid and ch > ydh and cc < ydh and cc < co and cc <= ema_200:
         e = cc; sl = ch + 2*PIP_SIZE[sym]; rp = to_pips(sl-e, sym)
-        if rp < MIN_SL_DAILY[sym] or rp > MAX_SL_DAILY[sym] or cc > ema_200: return None
+        if rp < MIN_SL_DAILY[sym] or rp > MAX_SL_DAILY[sym]: return None
         if e <= mid or e <= ydl: return None
         return ("Daily CRT (S2)","SELL 🔴",e,sl,mid,ydl,cur["broker"],ydh)
-    if cc < mid and cl < ydl and cc > ydl and cc > co:
+    if cc < mid and cl < ydl and cc > ydl and cc > co and cc >= ema_200:
         e = cc; sl = cl - 2*PIP_SIZE[sym]; rp = to_pips(e-sl, sym)
-        if rp < MIN_SL_DAILY[sym] or rp > MAX_SL_DAILY[sym] or cc < ema_200: return None
+        if rp < MIN_SL_DAILY[sym] or rp > MAX_SL_DAILY[sym]: return None
         if e >= mid or e >= ydh: return None
         return ("Daily CRT (S2)","BUY 🟢",e,sl,mid,ydh,cur["broker"],ydl)
     return None
 
+# --- S3 BREAKOUT ---
 def check_s3_breakout(sym, df1h, df5, ema_50):
     if df1h is None or len(df1h) < 60 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(60).copy(); st = zone.iloc[:-10]
@@ -209,6 +208,7 @@ def check_s3_breakout(sym, df1h, df5, ema_50):
         if r <= cap: return ("1H Breakout/Retest (S3)","SELL 🔴",e,sl,e-1.5*r,e-3*r,cur["broker"],ml)
     return None
 
+# --- S4 STRICT QM ---
 def check_s4_strict_qm(sym, df1h, df5, ema_50):
     if df1h is None or len(df1h) < 80 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(80).copy(); sw = zone.iloc[:-5]
@@ -298,7 +298,7 @@ def bot_loop():
     global last_heartbeat, sent, last_sent_clear_day, pair_losses
     send("👋 <b>Welcome to Professor's Sweep VIP!</b>\n\n📊 <b>Pairs:</b> 9 Pairs\n⚡ <b>Premium Setups Only</b>\n🕒 <b>Timezone:</b> SAST\n\n<i>Manage your risk. Let's hunt!</i>", True)
     send("👋 <b>Welcome to the Free Channel!</b>\n\n🏆 VIP TP hits posted here.\n🔒 <b>Get exact entries:</b>\n👉 https://t.me/+1Suu_ZH2IvdmMTFk", False)
-    print("Bot loop started: S1 Sweep, S2 Daily CRT, S3 Breakout, S4 Strict QM", flush=True)
+    print("Bot loop started: S1 relaxed+rejection, S2 relaxed, S3 breakout, S4 strict QM", flush=True)
     while True:
         try:
             last_heartbeat = time.time()
