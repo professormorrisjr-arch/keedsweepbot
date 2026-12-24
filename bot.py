@@ -507,3 +507,6 @@ def bot_loop():
                     if s4:
                         strat, direction, entry, sl, tp1, tp2, ct, qm_level = s4
                         key = f"{sym}_S4_{direction}_{round(qm_level, 2)}"
+                        if key not in sent:
+                            sent[key] = True
+                            send(format_vip_signal(sym,strat,direction,entry,
