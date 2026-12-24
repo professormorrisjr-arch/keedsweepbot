@@ -89,7 +89,6 @@ MAX_SL_DAILY = {
     "NAS100": 220, "US30": 250, "BTCUSD": 1000
 }
 
-# QM strict SL bounds
 MIN_SL_QM = {
     "EURUSD": 8, "GBPUSD": 10, "AUDUSD": 8,
     "USDJPY": 8, "GBPJPY": 15, "XAUUSD": 100,
@@ -226,7 +225,7 @@ def get_just_closed_h1(df5):
     row = df.iloc[-2]
     return {"high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]), "time": df.index[-2]}
 
-# --- S1: RELAXED 5M SWEEP ---
+# --- S1 ---
 def check_s1(sym, df5, prev, ema_200):
     if prev is None or ema_200 is None: return None
     ph, pl = prev["high"], prev["low"]
@@ -256,7 +255,7 @@ def check_s1(sym, df5, prev, ema_200):
         return ("5M Sweep (S1)", "SELL 🔴", entry, sl, tp1, tp2, current["broker"])
     return None
 
-# --- S2: DAILY CRT SNIPER ---
+# --- S2 DAILY CRT ---
 def check_daily_crt(sym, df_d, df_15, ema_200):
     if df_d is None or len(df_d) < 3 or df_15 is None or ema_200 is None: return None
     yday = df_d.iloc[-2]
@@ -267,7 +266,6 @@ def check_daily_crt(sym, df_d, df_15, ema_200):
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
     chop_band = (ydh - ydl) * 0.10
     if abs(c_close - mid) <= chop_band: return None
-
     if c_close > mid:
         if c_high > ydh and c_close < ydh and c_close < c_open:
             entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
@@ -277,7 +275,6 @@ def check_daily_crt(sym, df_d, df_15, ema_200):
             tp1 = mid; tp2 = ydl
             if entry <= tp1 or entry <= tp2: return None
             return ("Daily CRT (S2)", "SELL 🔴", entry, sl, tp1, tp2, current["broker"], ydh)
-
     if c_close < mid:
         if c_low < ydl and c_close > ydl and c_close > c_open:
             entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
@@ -287,10 +284,9 @@ def check_daily_crt(sym, df_d, df_15, ema_200):
             tp1 = mid; tp2 = ydh
             if entry >= tp1 or entry >= tp2: return None
             return ("Daily CRT (S2)", "BUY 🟢", entry, sl, tp1, tp2, current["broker"], ydl)
-
     return None
 
-# --- S3: 1H BREAKOUT/RETEST (renamed, same logic that hit TP on US30) ---
+# --- S3 BREAKOUT ---
 def check_s3_breakout(sym, df1h, df5, ema_50):
     if df1h is None or len(df1h) < 60 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(60).copy()
@@ -307,80 +303,55 @@ def check_s3_breakout(sym, df1h, df5, ema_50):
     tol = 5 * PIP_SIZE[sym]
     macro_floor = MIN_SL_MACRO[sym] * PIP_SIZE[sym]
     max_macro = MAX_SL_MACRO[sym] * PIP_SIZE[sym]
-
     if broke_high and c_close > ema_50:
         if abs(c_low - major_high) <= tol and c_close > major_high and c_close > c_open:
             entry = c_close; sl = c_low - 2*PIP_SIZE[sym]
-            if (entry - sl) < macro_floor:
-                sl = entry - macro_floor
+            if (entry - sl) < macro_floor: sl = entry - macro_floor
             risk = entry - sl
             if risk > max_macro: return None
             return ("1H Breakout/Retest (S3)", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"], major_high)
-
     if broke_low and c_close < ema_50:
         if abs(c_high - major_low) <= tol and c_close < major_low and c_close < c_open:
             entry = c_close; sl = c_high + 2*PIP_SIZE[sym]
-            if (sl - entry) < macro_floor:
-                sl = entry + macro_floor
+            if (sl - entry) < macro_floor: sl = entry + macro_floor
             risk = sl - entry
             if risk > max_macro: return None
             return ("1H Breakout/Retest (S3)", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], major_low)
     return None
 
-# --- S4: STRICT 1H QUASIMODO ---
+# --- S4 STRICT QM ---
 def check_s4_strict_qm(sym, df1h, df5, ema_50):
     if df1h is None or len(df1h) < 80 or df5 is None or ema_50 is None: return None
     zone = df1h.tail(80).copy()
-
-    # Find swings on 1H (excluding last 5 candles for recency)
     swings = zone.iloc[:-5]
     if len(swings) < 30: return None
-
-    # --- BEARISH QM: left shoulder low -> higher high sweep -> BOS below left shoulder -> retest ---
-    # Left shoulder: a swing low in earlier part
     left_zone = swings.iloc[:-10]
     if len(left_zone) < 15: return None
-    left_shoulder_low = float(left_zone["l"].min())
+    left_low = float(left_zone["l"].min())
     left_high = float(left_zone["h"].max())
-
-    # Head: a higher high after left shoulder that sweeps above left_high
     head_zone = swings.iloc[-10:]
     head_high = float(head_zone["h"].max())
-    if head_high <= left_high: return None  # no sweep -> not QM
-
-    # BOS: price must have broken below left_shoulder_low after head
+    head_low = float(head_zone["l"].min())
     recent = zone.tail(15)
-    broke_low = (recent["l"] < left_shoulder_low).any()
-    if not broke_low: return None
-
+    broke_low = (recent["l"] < left_low).any()
+    broke_high = (recent["h"] > left_high).any()
     current = df5.iloc[-1]
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
     tol = 5 * PIP_SIZE[sym]
-
-    # Retest: 5M price comes back up near left_shoulder_low and closes bearish below it
-    if c_close < ema_50 and abs(c_high - left_shoulder_low) <= tol and c_close < left_shoulder_low and c_close < c_open:
-        entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
-        rp = to_pips(risk, sym)
-        if rp < MIN_SL_QM[sym] or rp > MAX_SL_QM[sym]: return None
-        return ("Strict 1H QM (S4)", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], left_shoulder_low)
-
-    # --- BULLISH QM: left shoulder high -> lower low sweep -> BOS above left shoulder -> retest ---
-    left_shoulder_high = float(left_zone["h"].max())
-    left_low = float(left_zone["l"].min())
-    head_zone2 = swings.iloc[-10:]
-    head_low = float(head_zone2["l"].min())
-    if head_low >= left_low: return None  # no sweep
-
-    recent2 = zone.tail(15)
-    broke_high = (recent2["h"] > left_shoulder_high).any()
-    if not broke_high: return None
-
-    if c_close > ema_50 and abs(c_low - left_shoulder_high) <= tol and c_close > left_shoulder_high and c_close > c_open:
-        entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
-        rp = to_pips(risk, sym)
-        if rp < MIN_SL_QM[sym] or rp > MAX_SL_QM[sym]: return None
-        return ("Strict 1H QM (S4)", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"], left_shoulder_high)
-
+    # Bearish QM
+    if head_high > left_high and broke_low and c_close < ema_50:
+        if abs(c_high - left_low) <= tol and c_close < left_low and c_close < c_open:
+            entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
+            rp = to_pips(risk, sym)
+            if MIN_SL_QM[sym] <= rp <= MAX_SL_QM[sym]:
+                return ("Strict 1H QM (S4)", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], left_low)
+    # Bullish QM
+    if head_low < left_low and broke_high and c_close > ema_50:
+        if abs(c_low - left_high) <= tol and c_close > left_high and c_close > c_open:
+            entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
+            rp = to_pips(risk, sym)
+            if MIN_SL_QM[sym] <= rp <= MAX_SL_QM[sym]:
+                return ("Strict 1H QM (S4)", "BUY 🟢", entry, sl, entry+1.5*risk, entry+3*risk, current["broker"], left_high)
     return None
 
 def check_active_trades(batch_1m):
@@ -520,3 +491,21 @@ def bot_loop():
                         key = f"{sym}_S2_{direction}_{round(qm_level, 2)}"
                         if key not in sent:
                             sent[key] = True
+                            send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
+                            send(format_free_teaser(sym,strat,direction), False)
+                            send_to_admin(format_admin_copy(sym,strat,direction,entry,sl,tp1,tp2,ct))
+                            active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
+                    s3 = check_s3_breakout(sym, df1h, df5, ema_50)
+                    if s3:
+                        strat, direction, entry, sl, tp1, tp2, ct, qm_level = s3
+                        key = f"{sym}_S3_{direction}_{round(qm_level, 2)}"
+                        if key not in sent:
+                            sent[key] = True
+                            send(format_vip_signal(sym,strat,direction,entry,sl,tp1,tp2,ct), True)
+                            send(format_free_teaser(sym,strat,direction), False)
+                            send_to_admin(format_admin_copy(sym,strat,direction,entry,sl,tp1,tp2,ct))
+                            active_trades.append({"sym":sym,"direction":direction.split()[0],"entry":entry,"tp1":tp1,"tp2":tp2,"sl":sl,"tp1_hit":False})
+                    s4 = check_s4_strict_qm(sym, df1h, df5, ema_50)
+                    if s4:
+                        strat, direction, entry, sl, tp1, tp2, ct, qm_level = s4
+                        key = f"{sym}_S4_{direction}_{round(qm
