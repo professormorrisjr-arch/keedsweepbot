@@ -338,14 +338,12 @@ def check_s4_strict_qm(sym, df1h, df5, ema_50):
     current = df5.iloc[-1]
     c_high, c_low, c_open, c_close = float(current["h"]), float(current["l"]), float(current["o"]), float(current["c"])
     tol = 5 * PIP_SIZE[sym]
-    # Bearish QM
     if head_high > left_high and broke_low and c_close < ema_50:
         if abs(c_high - left_low) <= tol and c_close < left_low and c_close < c_open:
             entry = c_close; sl = c_high + 2*PIP_SIZE[sym]; risk = sl - entry
             rp = to_pips(risk, sym)
             if MIN_SL_QM[sym] <= rp <= MAX_SL_QM[sym]:
                 return ("Strict 1H QM (S4)", "SELL 🔴", entry, sl, entry-1.5*risk, entry-3*risk, current["broker"], left_low)
-    # Bullish QM
     if head_low < left_low and broke_high and c_close > ema_50:
         if abs(c_low - left_high) <= tol and c_close > left_high and c_close > c_open:
             entry = c_close; sl = c_low - 2*PIP_SIZE[sym]; risk = entry - sl
@@ -508,4 +506,4 @@ def bot_loop():
                     s4 = check_s4_strict_qm(sym, df1h, df5, ema_50)
                     if s4:
                         strat, direction, entry, sl, tp1, tp2, ct, qm_level = s4
-                        key = f"{sym}_S4_{direction}_{round(qm
+                        key = f"{sym}_S4_{direction}_{round(qm_level, 2)}"
